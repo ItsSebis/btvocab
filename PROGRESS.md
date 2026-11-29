@@ -48,6 +48,9 @@ Plan: see PLAN.md. Data notes: docs/zenodo-cpp-bt.md.
 - [ ] BLOCKED on user: (a) docker socket access (`sudo usermod -aG docker sebi` + re-login), (b) `gh auth refresh -s write:packages` for GHCR push, (c) make GHCR package public once (or docker login on Zima), (d) start compose on Zima, (e) enable timer: `systemctl --user enable --now btvocab-update.timer` (needs linger for running while logged out: `loginctl enable-linger sebi`)
 - [ ] Push code to GitHub? (repo public)
 
+## Fact-check / emotion (user request 2026-11-29) — PLAN ONLY
+- [x] docs/factcheck-emotion.md: emotion via ed8 dictionary (+LLM validation), topic×emotion via CAP coding of agenda titles; fact-checking only as per-claim evidence (Tier A existing fact-checks, Tier B statistics + human review, Tier C triage only), fact density; NO honesty ranking (told user why). Cost table (Opus 5.5 default vs Haiku 5.5, batch). Decisions pending from user (publish verdicts? budget/model? API keys).
+
 ## Next
 - [ ] Historical WP 1–17: implement docs/historical.md plan (oldtext.rs segmenter, validate on WP 18 archive text vs WP 18 XML)
 - [ ] Historical WPs 1–17: plan in docs/historical.md (structured XML exists for WP 18 on dserver → fetched, 245 protocols). Archives pp01–pp18 downloaded (data/raw/archive, 582 MB). Old notes: `fetch --archive` downloads pp01..pp18.zip from opendata list (`https://www.bundestag.de/ajax/filterlist/de/services/opendata/488214-488214?limit=50&noFilterSet=true`, hrefs `resource/blob/<id>/ppNN.zip`); old format = plain text in one tag → needs text-based speaker segmentation (Zenodo has WP18 speeches; WP1–17 only full protocols). Plan the parser as a second `ProtocolSource`.
