@@ -553,6 +553,9 @@ struct Head {
     speaker: Speaker,
     /// The party label as written, when it is not in the normalization table.
     unknown_party: Option<String>,
+    /// Interjections printed inside the head (`… Bundeskanzler (von der SPD mit Beifall
+    /// begrüßt):`); stored as comments of the turn.
+    comments: Vec<String>,
 }
 
 impl Head {
@@ -792,8 +795,59 @@ fn collapse_ws(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Words that mark a parenthesised group inside a head as an interjection, not a party/Ort.
+const HEAD_INTERJECTION_CUES: &[&str] =
+    &["Beifall", "begrüßt", "Zuruf", "Heiterkeit", "Lachen", "Unruhe", "Widerspruch", "Glocke", "Abg."];
+
+/// Remove parenthesised interjections from a head: `Gerhard Schröder, Bundeskanzler (von der
+/// SPD mit Beifall begrüßt)` → (`Gerhard Schröder, Bundeskanzler`, [`(von der SPD …)`]).
+fn strip_head_interjections(s: &str) -> (String, Vec<String>) {
+    if !s.contains('(') {
+        return (s.to_string(), Vec::new());
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut comments = Vec::new();
+    let mut rest = s;
+    while let Some(o) = rest.find('(') {
+        // balanced group starting at o
+        let mut depth = 0;
+        let mut close = None;
+        for (k, c) in rest[o..].char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = Some(o + k);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(c) = close else { break };
+        let group = &rest[o..=c];
+        if HEAD_INTERJECTION_CUES.iter().any(|w| group.contains(w)) {
+            out.push_str(rest[..o].trim_end());
+            comments.push(group.to_string());
+        } else {
+            out.push_str(&rest[..=c]);
+        }
+        rest = &rest[c + 1..];
+    }
+    out.push_str(rest);
+    (collapse_ws(&out), comments)
+}
+
 /// Classify a head (the text before the colon, wrapped lines already joined).
 fn parse_head(s: &str) -> Option<Head> {
+    let (s, comments) = strip_head_interjections(&collapse_ws(s));
+    let mut h = parse_head_clean(&s)?;
+    h.comments = comments;
+    Some(h)
+}
+
+fn parse_head_clean(s: &str) -> Option<Head> {
     let s = collapse_ws(s);
     let s = s.trim();
     if s.is_empty() || s.chars().count() > 230 || s.contains(['!', '?', ';', '"', '„', '“']) {
@@ -810,12 +864,12 @@ fn parse_head(s: &str) -> Option<Head> {
         }
         let mut sp = name_speaker(parse_name(rest)?);
         sp.rolle_lang = Some(role);
-        return Some(Head { kind: HeadKind::Gov, speaker: sp, unknown_party: None });
+        return Some(Head { kind: HeadKind::Gov, speaker: sp, unknown_party: None, comments: Vec::new() });
     }
     if CHAIR_WORDS.contains(&first) {
         let rest = s[first.len()..].trim();
         parse_name(rest)?;
-        return Some(Head { kind: HeadKind::Chair(s.to_string()), speaker: Speaker::default(), unknown_party: None });
+        return Some(Head { kind: HeadKind::Chair(s.to_string()), speaker: Speaker::default(), unknown_party: None, comments: Vec::new() });
     }
     // `Name (Ort) (PARTEI)` / `Name (Land)` / `Name (Fortsetzung)`, optionally `, Rolle`.
     let (base, role) = match s.find(", ") {
@@ -838,18 +892,18 @@ fn parse_head(s: &str) -> Option<Head> {
             sp.rolle_lang = Some(r.to_string());
         }
         if last == "Fortsetzung" {
-            return Some(Head { kind: HeadKind::Continuation, speaker: sp, unknown_party: None });
+            return Some(Head { kind: HeadKind::Continuation, speaker: sp, unknown_party: None, comments: Vec::new() });
         }
         if let Some(land) = LAENDER.iter().find(|l| party_key(l) == party_key(last)) {
             sp.bdland = Some(land.to_string());
-            return Some(Head { kind: HeadKind::Bundesrat, speaker: sp, unknown_party: None });
+            return Some(Head { kind: HeadKind::Bundesrat, speaker: sp, unknown_party: None, comments: Vec::new() });
         }
         if let Some(p) = head_party(last) {
             sp.fraktion = Some(p.to_string());
-            return Some(Head { kind: HeadKind::Mp, speaker: sp, unknown_party: None });
+            return Some(Head { kind: HeadKind::Mp, speaker: sp, unknown_party: None, comments: Vec::new() });
         }
         if looks_like_party(last) {
-            return Some(Head { kind: HeadKind::Mp, speaker: sp, unknown_party: Some(last.to_string()) });
+            return Some(Head { kind: HeadKind::Mp, speaker: sp, unknown_party: Some(last.to_string()), comments: Vec::new() });
         }
         return None;
     }
@@ -870,7 +924,7 @@ fn parse_head(s: &str) -> Option<Head> {
     } else {
         HeadKind::Gov
     };
-    Some(Head { kind, speaker: sp, unknown_party: None })
+    Some(Head { kind, speaker: sp, unknown_party: None, comments: Vec::new() })
 }
 
 /// Try to read a turn head starting at line `i` (heads may wrap over up to 3 lines).
@@ -994,7 +1048,8 @@ fn segment(lines: &[String], stats: &mut TextStats) -> (Vec<Turn>, Vec<Item>) {
                 if let Some(p) = &head.unknown_party {
                     *stats.unknown_parties.entry(p.clone()).or_default() += 1;
                 }
-                sg.turns.push(Turn { head, items: Vec::new() });
+                let items = head.comments.iter().cloned().map(Item::Comment).collect();
+                sg.turns.push(Turn { head, items });
                 sg.buf = rest;
                 i = last + 1;
                 para_start = sg.buf.is_empty();
@@ -1578,6 +1633,14 @@ Dr. Kirsten Tackmann (DIE LINKE): Wir lehnen ab.\r\n\
         assert_eq!((h.kind.clone(), h.speaker.rolle_lang.as_deref()), (HeadKind::Gov, Some("Bundeskanzlerin")));
         let h = head("Sven Morlok, Staatsminister (Sachsen)");
         assert_eq!((h.kind.clone(), h.speaker.bdland.as_deref()), (HeadKind::Bundesrat, Some("Sachsen")));
+        // interjections leaked into heads become comments
+        let h = head("Gerhard Schröder, Bundeskanzler (von der SPD und dem BÜNDNIS 90/DIE GRÜNEN mit Beifall begrüßt)");
+        assert_eq!((h.kind.clone(), h.speaker.rolle_lang.as_deref()), (HeadKind::Gov, Some("Bundeskanzler")));
+        assert_eq!(h.comments, vec!["(von der SPD und dem BÜNDNIS 90/DIE GRÜNEN mit Beifall begrüßt)"]);
+        let h = head("Dr. Günther Beckstein, Staatsminister (Bayern) (mit Beifall von der CDU/CSU begrüßt)");
+        assert_eq!((h.speaker.rolle_lang.as_deref(), h.speaker.bdland.as_deref()), (Some("Staatsminister (Bayern)"), Some("Bayern")));
+        let h = head("Dr. Helmut Kohl (CDU/CSU) (Beifall bei der CDU/CSU)");
+        assert_eq!((h.kind.clone(), h.speaker.fraktion.as_deref()), (HeadKind::Mp, Some("CDU/CSU")));
         let h = head("Edmund Stoiber (Bayern)");
         assert_eq!((h.kind.clone(), h.speaker.bdland.as_deref()), (HeadKind::Bundesrat, Some("Bayern")));
         assert_eq!(head("Dr. Gregor Gysi (Fortsetzung)").kind, HeadKind::Continuation);
