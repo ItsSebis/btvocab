@@ -3,6 +3,7 @@
 //! See PLAN.md for the research notes and roadmap, PROGRESS.md for status.
 
 mod analyze;
+mod comments;
 mod db;
 mod metrics;
 mod stats;
