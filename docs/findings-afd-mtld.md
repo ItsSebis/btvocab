@@ -66,6 +66,14 @@ with the text-vs-XML validation (word ratio 1.000).
 
 ## Implications for the website and for interpretation
 
+**Implemented 2026-11-29:** MTLD is labelled "Abwechslung im Wortgebrauch" on the site, the
+metrics page has the explainer "Warum liegen AfD und Linke bei der Abwechslung vorn?", and the
+style metrics `pct_function`, `wir_rate`, `sie_rate`, `pct_rare`, `question_rate`, `exclaim_rate`
+(src/style.rs) are computed for every speech and shown per party × WP with CIs. They reproduce the
+pattern across WP 14–21: "wir" rises when a party governs (Union 14.0 → 21.6 entering the grand
+coalition in WP 16; Grüne 20.7 → 28.9 → 19.7 for WP 19/20/21), "Sie" rises in opposition (Union WP 14/15:
+18.1/16.7; Grüne WP 21: 23.1), and the PDS (WP 14) and AfD (WP 19–21) have the most rare words.
+
 - Present MTLD as **"Abwechslung im Wortgebrauch"**, not as vocabulary *quality*; explicitly note
   that polemic coinages and fewer "wir"-sentences raise it.
 - Add a short explainer on the metrics page linking to these findings (proposed section

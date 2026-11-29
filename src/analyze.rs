@@ -11,10 +11,11 @@ use rusqlite::{Connection, params, params_from_iter};
 
 use crate::metrics::{SpeechMetrics, speech_metrics};
 use crate::stats;
+use crate::style;
 use crate::text::Stemmer;
 
 /// Bump when any metric algorithm changes; rows with an older version get recomputed.
-pub const METRICS_VERSION: i64 = 2; // 2: gendered forms (Bürger/-innen) as one token
+pub const METRICS_VERSION: i64 = 3; // 2: gendered forms as one token; 3: style metrics
 
 const BATCH: usize = 2_000;
 
@@ -29,6 +30,7 @@ pub fn compute(conn: &mut Connection) -> Result<usize> {
     )?;
     if todo == 0 {
         eprintln!("metrics up to date");
+        style::compute_rare(conn, METRICS_VERSION)?;
         return Ok(0);
     }
     eprintln!("computing metrics for {todo} speeches…");
@@ -48,11 +50,11 @@ pub fn compute(conn: &mut Connection) -> Result<usize> {
         if batch.is_empty() {
             break;
         }
-        let results: Vec<(String, SpeechMetrics)> = batch
+        let results: Vec<(String, SpeechMetrics, style::Style)> = batch
             .into_par_iter()
             .map_init(Stemmer::new, |st, (id, text)| {
                 let m = speech_metrics(&text, st);
-                (id, m)
+                (id, m, style::style(&text))
             })
             .collect();
         let tx = conn.transaction()?;
@@ -60,10 +62,12 @@ pub fn compute(conn: &mut Connection) -> Result<usize> {
             let mut ins = tx.prepare_cached(
                 "INSERT OR REPLACE INTO metrics (speech_id, version, n_tokens, n_types, ttr, mtld, hdd,
                     sentences, avg_sentence_len, avg_word_len, avg_syllables, pct_long_words,
-                    pct_polysyllabic, flesch_amstad, wstf1)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                    pct_polysyllabic, flesch_amstad, wstf1, pct_function, wir_rate, sie_rate,
+                    question_rate, exclaim_rate, pct_rare)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
+                         ?16, ?17, ?18, ?19, ?20, NULL)",
             )?;
-            for (id, m) in &results {
+            for (id, m, sty) in &results {
                 let r = m.readability.as_ref();
                 ins.execute(params![
                     id,
@@ -81,6 +85,11 @@ pub fn compute(conn: &mut Connection) -> Result<usize> {
                     r.map(|r| r.pct_polysyllabic),
                     r.map(|r| r.flesch_amstad),
                     r.map(|r| r.wstf1),
+                    sty.pct_function,
+                    sty.wir_rate,
+                    sty.sie_rate,
+                    sty.question_rate,
+                    sty.exclaim_rate,
                 ])?;
             }
         }
@@ -92,6 +101,7 @@ pub fn compute(conn: &mut Connection) -> Result<usize> {
         );
     }
     eprintln!("metrics done in {:.1}s", start.elapsed().as_secs_f64());
+    style::compute_rare(conn, METRICS_VERSION)?;
     Ok(done)
 }
 
@@ -114,6 +124,12 @@ pub const SUMMARY_METRICS: &[(&str, &str, usize)] = &[
     ("wstf1", "WSTF", 2),
     ("avg_sentence_len", "words/sent", 1),
     ("pct_long_words", "%long", 1),
+    ("pct_function", "%function", 1),
+    ("wir_rate", "wir/1k", 1),
+    ("sie_rate", "Sie/1k", 1),
+    ("pct_rare", "%rare", 2),
+    ("question_rate", "?/1k", 1),
+    ("exclaim_rate", "!/1k", 1),
 ];
 
 /// Groups that are not parties and never enter the comparison.

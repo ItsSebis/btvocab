@@ -9,19 +9,32 @@ const unsure = (g) => g.speakers < MIN_SPK || g.party === 'fraktionslos';
 const POPS = { all: 'Alle Reden', mps: 'Nur Abgeordnete' };
 // German UI text per metric key; falls back to the (English) text in summary.json for new metrics.
 const MET_DE = {
-  mtld: { label: 'Wortvielfalt (MTLD)', short: 'MTLD', hint: 'höher = abwechslungsreicherer Wortschatz',
-    description: 'Durchschnittliche Länge der Wortfolgen, in denen das Verhältnis verschiedener Wortstämme zu allen Wörtern über 0,72 bleibt. Höher = abwechslungsreicherer Wortschatz. Kaum abhängig von der Redelänge.' },
-  hdd: { label: 'Wortvielfalt (HD-D)', short: 'HD-D', hint: 'höher = abwechslungsreicher',
+  mtld: { label: 'Abwechslung im Wortgebrauch (MTLD)', short: 'MTLD', hint: 'höher = weniger Wiederholungen', group: 'Wortschatz',
+    description: 'Durchschnittliche Länge der Wortfolgen, in denen das Verhältnis verschiedener Wortstämme zu allen Wörtern über 0,72 bleibt. Höher = weniger Wiederholungen im Wortgebrauch. Kaum abhängig von der Redelänge. Misst Abwechslung, nicht Qualität: Wenige „wir“-Sätze und neu gebildete, wertende Wörter heben den Wert ebenso wie Fachvokabular.' },
+  hdd: { label: 'Abwechslung im Wortgebrauch (HD-D)', short: 'HD-D', hint: 'höher = abwechslungsreicher', group: 'Wortschatz',
     description: 'Erwarteter Anteil verschiedener Wortstämme in einer zufälligen Stichprobe von 42 Wörtern. Höher = abwechslungsreicher.' },
-  flesch_amstad: { label: 'Lesbarkeit (Flesch-Amstad)', short: 'Flesch-DE', hint: 'höher = leichter lesbar',
+  flesch_amstad: { label: 'Lesbarkeit (Flesch-Amstad)', short: 'Flesch-DE', hint: 'höher = leichter lesbar', group: 'Lesbarkeit',
     description: 'Deutsche Anpassung des Flesch-Lesbarkeitsindex: 180 − Wörter pro Satz − 58,5 × Silben pro Wort. Höher = leichter zu lesen.' },
-  wstf1: { label: 'Wiener Sachtextformel', short: 'WSTF', hint: 'höher = schwieriger',
+  wstf1: { label: 'Wiener Sachtextformel', short: 'WSTF', hint: 'höher = schwieriger', group: 'Lesbarkeit',
     description: 'Schulstufe, ab der ein Text verständlich sein sollte (1. Wiener Sachtextformel). Höher = schwieriger.' },
-  avg_sentence_len: { label: 'Wörter pro Satz', short: 'Wörter/Satz', hint: 'höher = längere Sätze',
+  avg_sentence_len: { label: 'Wörter pro Satz', short: 'Wörter/Satz', hint: 'höher = längere Sätze', group: 'Lesbarkeit',
     description: 'Durchschnittliche Satzlänge in Wörtern.' },
-  pct_long_words: { label: 'Lange Wörter (%)', short: '% lange Wörter', hint: 'höher = mehr lange Wörter',
+  pct_long_words: { label: 'Lange Wörter (%)', short: '% lange Wörter', hint: 'höher = mehr lange Wörter', group: 'Lesbarkeit',
     description: 'Anteil der Wörter mit mehr als sechs Buchstaben – zusammengesetzte Wörter (Komposita) treiben diesen Wert nach oben.' },
+  pct_function: { label: 'Funktionswörter (%)', short: '% Funktionswörter', hint: 'höher = mehr Artikel, Pronomen, Hilfsverben', group: 'Redestil',
+    description: 'Anteil der Wörter aus geschlossenen Wortklassen: Artikel, Pronomen, Präpositionen, Konjunktionen, Hilfs- und Modalverben, Partikeln. Diese Wörter wiederholen sich ständig – je höher ihr Anteil, desto niedriger fällt die Abwechslung (MTLD) aus.' },
+  wir_rate: { label: '„wir“, „uns“, „unser“ je 1.000 Wörter', short: 'wir/1.000', hint: 'höher = mehr Sprechen über die eigene Seite', group: 'Redestil',
+    description: 'Wie oft die Redenden von sich als Gruppe sprechen („Wir haben … unsere Koalition …“). Typisch für Regierungsfraktionen, die eigenes Handeln erklären; die vielen Wiederholungen senken die Abwechslung im Wortgebrauch.' },
+  sie_rate: { label: '„Sie“, „Ihnen“, „Ihr“ je 1.000 Wörter', short: 'Sie/1.000', hint: 'höher = mehr direkte Anrede', group: 'Redestil',
+    description: 'Großgeschriebene Anredeformen: wie oft andere direkt angesprochen werden („Sie haben versagt“). Typisch für Opposition. Satzanfänge („Sie“ = „sie“) werden mitgezählt; das verzerrt alle Fraktionen gleich.' },
+  pct_rare: { label: 'Seltene Wörter (%)', short: '% seltene Wörter', hint: 'höher = mehr seltene Wortformen', group: 'Redestil',
+    description: 'Anteil der Wörter, deren Wortform in der gesamten Wahlperiode höchstens dreimal vorkommt – im Deutschen oft spontan gebildete Zusammensetzungen, technische wie wertende („Windradmonster“). Nur innerhalb einer Wahlperiode vergleichen: Der Wert hängt vom Umfang der Protokolle ab.' },
+  question_rate: { label: 'Fragen je 1.000 Wörter', short: '?/1.000', hint: 'höher = mehr (rhetorische) Fragen', group: 'Redestil',
+    description: 'Fragezeichen je 1.000 Wörter – meist rhetorische Fragen.' },
+  exclaim_rate: { label: 'Ausrufe je 1.000 Wörter', short: '!/1.000', hint: 'höher = mehr Ausrufe', group: 'Redestil',
+    description: 'Ausrufezeichen je 1.000 Wörter. Die Zeichensetzung stammt von den Stenografen und gibt die Betonung im Vortrag wieder.' },
 };
+const STYLE_KEYS = ['pct_function', 'wir_rate', 'sie_rate', 'pct_rare'];
 const KINDS = { applause: 'Beifall', heckle: 'Zwischenrufe', laughter: 'Lachen', amusement: 'Heiterkeit', objection: 'Widerspruch', agreement: 'Zustimmung' };
 const kindLabel = (k) => KINDS[k] || k;
 
@@ -76,9 +89,17 @@ function checkChips(legend, options, values, onChange) {
 }
 function selectCtl(label, options, value, onChange) {
   const id = 'sel' + ++uid;
+  const opt = ([v, t]) => h('option', { value: v, selected: String(v) === String(value), text: t });
+  // options: [value, text, group?]; consecutive options with the same group form an <optgroup>
+  const kids = [];
+  for (const o of options) {
+    const last = kids[kids.length - 1];
+    if (!o[2]) kids.push(opt(o));
+    else if (last && last.tagName === 'OPTGROUP' && last.label === o[2]) last.append(opt(o));
+    else kids.push(h('optgroup', { label: o[2] }, opt(o)));
+  }
   return h('div', { class: 'ctl' }, h('label', { class: 'cap', for: id, text: label }),
-    h('select', { id, onchange: (e) => onChange(e.target.value) },
-      options.map(([v, t]) => h('option', { value: v, selected: String(v) === String(value), text: t }))));
+    h('select', { id, onchange: (e) => onChange(e.target.value) }, kids));
 }
 function legend(parties, line = true) {
   return h('ul', { class: 'legend', 'aria-label': 'Legende' }, parties.map((p) =>
@@ -193,7 +214,8 @@ async function pageOverview(v) {
     h('section', { class: 'box', 'aria-labelledby': 'caveats' },
       h('h2', { id: 'caveats', text: 'Was zeigt das – und was nicht' }),
       h('ul', {},
-        h('li', { text: 'Die Kennzahlen beschreiben die Sprache von Reden: Vielfalt des Wortschatzes, Satz- und Wortlänge. Sie sagen nichts über Intelligenz, Bildung oder die Qualität politischer Positionen.' }),
+        h('li', { text: 'Die Kennzahlen beschreiben die Sprache von Reden: Abwechslung im Wortgebrauch, Satz- und Wortlänge. Sie sagen nichts über Intelligenz, Bildung oder die Qualität politischer Positionen.' }),
+        h('li', {}, 'Hohe Abwechslung heißt nicht „besserer Wortschatz“: Wenige „wir“-Sätze, viel direkte Anrede und neu gebildete, wertende Wörter heben den Wert. ', h('a', { href: '#/metriken?m=mtld', text: 'Warum liegen AfD und Linke vorn?' })),
         h('li', { text: 'Regierung oder Opposition: Regierungsmitglieder halten andere Reden (Gesetzentwürfe, Berichte) als die Opposition. Der Schalter „Nur Abgeordnete“ zeigt die Werte ohne Regierungsreden.' }),
         h('li', { text: 'Themen prägen den Wortschatz: Wer viel über Haushalt, Recht oder Technik spricht, nutzt andere Wörter als in Debatten über Alltagsthemen.' }),
         h('li', { text: 'Die Protokolle sind redigiert: Versprecher, Füllwörter und Dialekt werden geglättet. Gemessen wird also der protokollierte, nicht der gesprochene Text.' }),
@@ -205,6 +227,23 @@ async function pageOverview(v) {
   };
   draw();
   current = { redraw: draw };
+}
+
+/* ---------- explainer: why do AfD and Linke lead on MTLD? ---------- */
+const FINDINGS_URL = 'https://github.com/ItsSebis/btvocab/blob/main/docs/findings-afd-mtld.md';
+function explainer(active) {
+  const link = (k, t) => k === active ? h('b', { text: t }) : h('a', { href: `#/metriken?m=${k}`, text: t });
+  return h('details', { class: 'box explainer', open: active === 'mtld' },
+    h('summary', {}, h('b', { text: 'Warum liegen AfD und Linke bei der Abwechslung vorn?' })),
+    h('p', { text: 'Die Abwechslung im Wortgebrauch (MTLD) misst, wie selten sich Wörter wiederholen – nicht, wie gut oder gebildet eine Rede ist. Seit 1998 lag in jeder Wahlperiode die Fraktion am Rand des Parlaments vorn, die nie im Bund regiert hat: zuerst PDS bzw. Die Linke, seit 2017 auch die AfD. Der Abstand bleibt bestehen, wenn man nur Reden gleicher Länge oder nur Reden zum selben Tagesordnungspunkt vergleicht. Er entsteht durch einen Redestil, der sich an diesen Kennzahlen zeigt:' }),
+    h('ul', {},
+      h('li', {}, link('wir_rate', 'Weniger „wir“'), ': Regierungsfraktionen erklären eigenes Handeln („Wir haben … unsere Koalition …“) und wiederholen dabei dieselben Pronomen und Hilfsverben. Wer opponiert, spricht über andere.'),
+      h('li', {}, link('sie_rate', 'Mehr „Sie“'), ': Oppositionsreden sprechen die Regierung direkt an – sichtbar auch bei Union und Grünen, sobald sie in der Opposition sind.'),
+      h('li', {}, link('pct_function', 'Weniger Funktionswörter'), ': Artikel, Pronomen und Hilfsverben wiederholen sich ständig; ein geringerer Anteil hebt die Abwechslung.'),
+      h('li', {}, link('pct_rare', 'Mehr seltene Wörter'), ': Neben Fachbegriffen vor allem neu gebildete, wertende Zusammensetzungen („Windradmonster“, „Reichenghettos“). Im Deutschen kann man solche Wörter frei bilden – jede zählt als neues Wort.'),
+      h('li', {}, 'Mehr ', link('question_rate', 'rhetorische Fragen'), ' und ', link('exclaim_rate', 'Ausrufe'), ': ein zugespitzter, auf Konfrontation angelegter Stil.')),
+    h('p', {}, 'Eine hohe Abwechslung ist also kein Qualitätsurteil. Ausführliche Auswertung mit Tests (Redelänge, Themen, einzelne Redner:innen): ',
+      h('a', { href: FINDINGS_URL, text: 'Analyse auf GitHub' }), '.'));
 }
 
 /* ---------- page: Wortschatz & Lesbarkeit ---------- */
@@ -225,10 +264,10 @@ async function pageMetrics(v, params) {
     build();
   };
   put(v, 
-    h('h1', { text: 'Wortschatz & Lesbarkeit' }),
-    h('p', { class: 'lede', text: 'Sechs Kennzahlen je Fraktion und Wahlperiode. Jeder Punkt ist der Mittelwert über die Redenden einer Fraktion; die Linie daneben zeigt das 95-%-Konfidenzintervall.' }),
+    h('h1', { text: 'Wortschatz, Stil & Lesbarkeit' }),
+    h('p', { class: 'lede', text: `${metrics().length} Kennzahlen je Fraktion und Wahlperiode. Jeder Punkt ist der Mittelwert über die Redenden einer Fraktion; die Linie daneben zeigt das 95-%-Konfidenzintervall.` }),
     h('div', { class: 'controls' },
-      selectCtl('Kennzahl', metrics().map((m) => [m.key, m.label]), st.m, (x) => set('m', x)),
+      selectCtl('Kennzahl', metrics().map((m) => [m.key, m.label, m.group]), st.m, (x) => set('m', x)),
       radioChips('Reden', 'pop', pops.map((p) => [p, POPS[p] || p]), st.pop, (x) => set('pop', x)),
       checkChips('Wahlperioden', wps.map((w) => [String(w), `${w}.`]), st.wp, (x) => set('wp', x)),
       h('fieldset', { class: 'ctl' }, h('legend', { text: 'Kleine Gruppen' }), h('div', { class: 'chips' },
@@ -247,6 +286,7 @@ async function pageMetrics(v, params) {
     const anySmall = gs.some(unsure);
     put(content, 
       h('p', { class: 'metric-desc' }, h('b', { text: met.label + '. ' }), met.description),
+      ['mtld', 'hdd', ...STYLE_KEYS].includes(met.key) ? explainer(met.key) : null,
       h('h2', { text: 'Nach Wahlperiode' }),
       h('p', { class: 'sub', text: `${POPS[st.pop] || st.pop}${st.pop === 'mps' ? ' (ohne Reden von Regierungsmitgliedern)' : ''}. Sortiert nach Wert; alle Felder teilen dieselbe Achse. Rechts der Mittelwert.` }),
       h('div', { class: 'multiples' }, panels.map((p) => h('div', { class: 'panel' },
@@ -411,7 +451,7 @@ async function pageMethod(v) {
       h('ol', {},
         h('li', { text: 'Abruf der Plenarprotokolle als XML beim Bundestag; neue Sitzungen werden über die DIP-Schnittstelle gefunden.' }),
         h('li', { text: 'Zerlegung in einzelne Reden mit Redner:in, Fraktion und Rolle (Abgeordnete oder Regierungsmitglied). Kommentare im Text – Beifall, Zwischenrufe, Lachen usw. – werden abgetrennt und nach Art und Fraktion klassifiziert.' }),
-        h('li', { text: `Kennzahlen je Rede auf Basis von Wortstämmen. Reden mit weniger als ${fmt(P.min_tokens || 0)} Wörtern werden nicht ausgewertet.` }),
+        h('li', { text: `Kennzahlen je Rede: Abwechslung auf Basis von Wortstämmen, Redestil auf Basis der Wortformen (Liste der Funktionswörter im Quellcode). Reden mit weniger als ${fmt(P.min_tokens || 0)} Wörtern werden nicht ausgewertet.` }),
         h('li', { text: `Aggregation: Zuerst wird je Redner:in gemittelt, dann über alle Redenden einer Fraktion – jede Person zählt gleich, unabhängig davon, wie oft sie spricht. Das ${fmt((P.ci_level || 0.95) * 100)}-%-Konfidenzintervall stammt aus einem Bootstrap über Redende (${fmt(P.bootstrap_iters || 0)} Wiederholungen).` }),
         h('li', { text: 'Typische Wörter: gewichtete Log-Odds mit informativem Dirichlet-Prior (Monroe, Colaresi & Quinn 2008), jede Fraktion gegen alle übrigen derselben Wahlperiode.' }),
         h('li', { text: 'Export als JSON und CSV; diese Seite erzeugt alle Diagramme direkt im Browser aus diesen Dateien.' })),
@@ -438,7 +478,7 @@ async function pageMethod(v) {
 
 /* ---------- shell ---------- */
 const PAGES = {
-  '/': [pageOverview, 'Überblick'], '/metriken': [pageMetrics, 'Wortschatz & Lesbarkeit'], '/woerter': [pageWords, 'Typische Wörter'],
+  '/': [pageOverview, 'Überblick'], '/metriken': [pageMetrics, 'Wortschatz & Stil'], '/woerter': [pageWords, 'Typische Wörter'],
   '/interaktion': [pageInteraction, 'Zwischenrufe & Beifall'], '/methode': [pageMethod, 'Methode'],
 };
 let lastPath = null;

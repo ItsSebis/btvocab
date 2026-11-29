@@ -84,8 +84,21 @@ CREATE TABLE IF NOT EXISTS metrics (
     pct_long_words   REAL,
     pct_polysyllabic REAL,
     flesch_amstad    REAL,
-    wstf1            REAL
+    wstf1            REAL,
+    -- style metrics (src/style.rs); added in place by `open` on older databases
+    pct_function     REAL,
+    wir_rate         REAL,
+    sie_rate         REAL,
+    question_rate    REAL,
+    exclaim_rate     REAL,
+    pct_rare         REAL                -- second pass, per WP (style::compute_rare)
 ) WITHOUT ROWID;
+
+-- Fingerprint of each WP's speeches at the last rare-word pass.
+CREATE TABLE IF NOT EXISTS rare_state (
+    wahlperiode INTEGER PRIMARY KEY,
+    fingerprint TEXT NOT NULL
+);
 "#;
 
 /// Bump on incompatible schema changes. The DB is a rebuildable cache: an older schema is
@@ -119,6 +132,31 @@ pub fn open(path: &Path) -> Result<Connection> {
         )?;
     }
     conn.execute_batch(SCHEMA)?;
+    add_missing_columns(&conn)?;
     conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
     Ok(conn)
+}
+
+/// Columns added after schema v2 without a rebuild: (table, column, type).
+const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
+    ("metrics", "pct_function", "REAL"),
+    ("metrics", "wir_rate", "REAL"),
+    ("metrics", "sie_rate", "REAL"),
+    ("metrics", "question_rate", "REAL"),
+    ("metrics", "exclaim_rate", "REAL"),
+    ("metrics", "pct_rare", "REAL"),
+];
+
+fn add_missing_columns(conn: &Connection) -> Result<()> {
+    for (table, col, ty) in ADDED_COLUMNS {
+        let exists: bool = conn.query_row(
+            &format!("SELECT COUNT(*) > 0 FROM pragma_table_info('{table}') WHERE name = ?1"),
+            [col],
+            |r| r.get(0),
+        )?;
+        if !exists {
+            conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {col} {ty}"))?;
+        }
+    }
+    Ok(())
 }

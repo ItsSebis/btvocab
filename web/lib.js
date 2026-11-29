@@ -55,7 +55,7 @@ export function fmtStamp(iso) {
 // Display label + colour token per data key (colours live in style.css, light/dark).
 const KNOWN = {
   'CDU/CSU': ['Union', 'union'], SPD: ['SPD', 'spd'], AfD: ['AfD', 'afd'], FDP: ['FDP', 'fdp'],
-  'BÜNDNIS 90/DIE GRÜNEN': ['Grüne', 'gruene'], 'DIE LINKE': ['Linke', 'linke'], BSW: ['BSW', 'bsw'],
+  'BÜNDNIS 90/DIE GRÜNEN': ['Grüne', 'gruene'], 'DIE LINKE': ['Linke', 'linke'], PDS: ['PDS', 'linke'], BSW: ['BSW', 'bsw'],
   fraktionslos: ['fraktionslos', 'fl'],
 };
 let ORDER = [];

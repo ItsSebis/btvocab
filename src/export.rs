@@ -22,18 +22,25 @@ pub const PARTY_ORDER: &[&str] = &[
     "FDP",
     "BÜNDNIS 90/DIE GRÜNEN",
     "DIE LINKE",
+    "PDS",
     "BSW",
     "fraktionslos",
 ];
 
 fn metric_info() -> Value {
     let desc: BTreeMap<&str, (&str, &str)> = BTreeMap::from([
-        ("mtld", ("Lexical diversity (MTLD)", "Average length of word sequences that keep a type-token ratio above 0.72, on word stems. Higher = more varied vocabulary. Robust to speech length.")),
+        ("mtld", ("Lexical diversity (MTLD)", "Average length of word sequences that keep a type-token ratio above 0.72, on word stems. Higher = fewer repetitions (variety of word use, not vocabulary quality). Robust to speech length.")),
         ("hdd", ("Lexical diversity (HD-D)", "Expected share of distinct word stems in a random 42-word sample. Higher = more varied.")),
         ("flesch_amstad", ("Readability (Flesch-Amstad)", "German adaptation of the Flesch reading ease: 180 − words/sentence − 58.5 × syllables/word. Higher = easier to read.")),
         ("wstf1", ("Wiener Sachtextformel", "School grade level of the text (1st Vienna formula). Higher = harder.")),
         ("avg_sentence_len", ("Words per sentence", "Mean sentence length in words.")),
         ("pct_long_words", ("Long words (%)", "Share of words with more than six letters — German compounds push this up.")),
+        ("pct_function", ("Function words (%)", "Share of words from closed classes (articles, pronouns, prepositions, conjunctions, auxiliaries, particles; config/function_words.txt).")),
+        ("wir_rate", ("\"wir/uns/unser\" per 1,000 words", "First person plural: speaking about one's own side; typical of governing parties.")),
+        ("sie_rate", ("\"Sie/Ihnen/Ihr\" per 1,000 words", "Capitalised formal address of others (sentence-initial forms included); typical of opposition.")),
+        ("pct_rare", ("Rare words (%)", "Share of tokens whose lowercased form occurs at most 3 times in the whole Wahlperiode. Compare within a WP only.")),
+        ("question_rate", ("Questions per 1,000 words", "Question marks per 1,000 words.")),
+        ("exclaim_rate", ("Exclamations per 1,000 words", "Exclamation marks per 1,000 words.")),
     ]);
     Value::Array(
         SUMMARY_METRICS

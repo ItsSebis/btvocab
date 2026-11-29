@@ -1,0 +1,54 @@
+# German function words (closed word classes), lowercase, one per line or space-separated.
+# Used for the "function-word share" style metric (src/style.rs). Matching is on the lowercased
+# word form. Classes: articles, pronouns (personal, possessive, reflexive, demonstrative,
+# relative, interrogative, indefinite), prepositions and contractions, conjunctions and
+# subjunctions, auxiliary and modal verb forms, negation, frequent particles and pronominal
+# adverbs. Lexical adverbs, nouns, verbs and adjectives are deliberately not included.
+
+# articles
+der die das den dem des ein eine einen einem einer eines
+
+# personal / reflexive pronouns
+ich mich mir du dich dir er ihn ihm sie ihr ihnen es wir uns euch sich man
+
+# possessive
+mein meine meinen meinem meiner meines dein deine deinen deinem deiner deines
+sein seine seinen seinem seiner seines ihre ihren ihrem ihrer ihres
+unser unsere unseren unserem unserer unseres unsre unsren unsrem unsrer
+euer eure euren eurem eurer eures
+
+# demonstrative / relative / interrogative / indefinite
+dieser diese dieses diesen diesem dies jener jene jenes jenen jenem
+derjenige diejenige dasjenige denjenigen demjenigen derselbe dieselbe dasselbe denselben demselben
+welcher welche welches welchen welchem wer wen wem wessen was
+dessen deren denen jemand jemanden jemandem niemand niemanden niemandem
+etwas nichts alle alles allen aller allem jeder jede jedes jeden jedem
+kein keine keinen keinem keiner keines einige einigen einiger manche manchen mancher
+solche solchen solcher solches beide beiden
+
+# prepositions and contractions
+in im ins an am ans auf aus bei beim mit nach von vom zu zum zur für fürs über übers unter
+vor vors durch durchs gegen ohne um ums bis seit hinter neben zwischen während wegen trotz
+statt anstatt außer innerhalb außerhalb gegenüber entlang laut gemäß ab per pro samt
+
+# conjunctions / subjunctions
+und oder aber denn sondern doch sowie sowohl als auch weder noch entweder
+dass daß weil da wenn als ob obwohl obgleich damit sodass indem nachdem bevor ehe
+sobald solange seitdem während wie falls
+
+# auxiliaries and modals
+bin bist ist sind seid war warst waren wart sei seien wäre wären gewesen sein
+habe hast hat haben habt hatte hattest hatten hattet hätte hätten gehabt
+werde wirst wird werden werdet wurde wurdest wurden würde würden geworden worden
+kann kannst können könnt konnte konnten könnte könnten
+muss musst müssen müsst musste mussten müsste müssten muß mußt mußte mußten müßte
+soll sollst sollen sollt sollte sollten
+will willst wollen wollt wollte wollten
+darf darfst dürfen dürft durfte durften dürfte dürften
+mag magst mögen mögt mochte mochten möchte möchten
+
+# negation, particles, pronominal adverbs
+nicht nein ja auch nur noch schon so zwar eben halt mal wohl etwa ganz gar sehr
+dann dort hier da dabei dafür dagegen daher damit danach daran darauf daraus darin darüber
+darum darunter davon davor dazu dazwischen hierzu hierfür hiermit wo woran worauf woraus
+wobei wofür wogegen womit wonach worin worüber wovon wozu

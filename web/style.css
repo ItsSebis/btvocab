@@ -218,3 +218,6 @@ dl dt { margin-top: 12px; }
 dl dd { margin: 2px 0 0; color: var(--ink-2); }
 .after-chart { margin-top: 18px; }
 .chart + .note { margin-top: 14px; }
+.explainer { margin-top: 18px; }
+.explainer summary { cursor: pointer; }
+.explainer p, .explainer li { max-width: 80ch; }

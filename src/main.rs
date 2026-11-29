@@ -14,6 +14,7 @@ mod oldtext;
 mod parse;
 mod report;
 mod stats;
+mod style;
 mod text;
 mod textarchive;
 mod words;

@@ -62,6 +62,12 @@ Plan: see PLAN.md. Data notes: docs/zenodo-cpp-bt.md.
 - [ ] Next segmenter milestones: WP 3–13 (unwrapped layout), WP 1–2, Stammdaten speaker ids, orthography/OCR normalization (docs/historical.md).
 - Website export default now WP 14–21; update.sh parses archives (incremental).
 
+## 2026-11-29 (night) — user: do website explainer + style metrics, all segmenter steps, then ed8 emotions
+- [x] Style metrics (src/style.rs, config/function_words.txt): pct_function, wir_rate, sie_rate, question_rate, exclaim_rate per speech (METRICS_VERSION 3); pct_rare in a 2nd pass per WP (table rare_state, fingerprint → only changed WPs redone). New metrics columns are added in place (db::ADDED_COLUMNS), no schema rebuild.
+- [x] Website: MTLD = "Abwechslung im Wortgebrauch", explainer box, grouped metric select, PDS coloured like Linke.
+- [ ] Segmenter milestones 2–5 + role-interjection fix: running in a worktree agent (branch worktree-agent-*); merge when it reports.
+- [ ] ed8 emotions: dictionary downloaded to data/ed8/ed8.yml (CC0, Dataverse doi:10.7910/DVN/C9SAIX, file id 6193602). Format: full inflected lowercase forms, no wildcards; authors compound negators (nicht/nichts/kein/keine/keinen + next token) so negated terms don't count; denominator = all tokens.
+
 ## Next
 - [ ] Historical WP 1–17: implement docs/historical.md plan (oldtext.rs segmenter, validate on WP 18 archive text vs WP 18 XML)
 - [ ] Historical WPs 1–17: plan in docs/historical.md (structured XML exists for WP 18 on dserver → fetched, 245 protocols). Archives pp01–pp18 downloaded (data/raw/archive, 582 MB). Old notes: `fetch --archive` downloads pp01..pp18.zip from opendata list (`https://www.bundestag.de/ajax/filterlist/de/services/opendata/488214-488214?limit=50&noFilterSet=true`, hrefs `resource/blob/<id>/ppNN.zip`); old format = plain text in one tag → needs text-based speaker segmentation (Zenodo has WP18 speeches; WP1–17 only full protocols). Plan the parser as a second `ProtocolSource`.

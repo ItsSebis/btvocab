@@ -21,13 +21,16 @@ with a small "EN" toggle optional (not required).
 1. **Überblick** (`#/`): title, one-paragraph intro, coverage stat tiles (Wahlperioden, Sitzungen,
    Reden, Zwischenrufe/Kommentare, last session date from `meta.json`), 2–3 headline charts
    (MTLD by party for the latest WP; trend of MTLD across WPs), "Was zeigt das — und was nicht" box.
-2. **Wortschatz & Lesbarkeit** (`#/metriken`): controls in one row above charts: metric
+2. **Wortschatz, Stil & Lesbarkeit** (`#/metriken`, nav "Wortschatz & Stil"): controls in one row above charts: metric
    (select from `summary.metrics`), population toggle (Alle Reden / Nur Abgeordnete = `all`/`mps`),
    Wahlperiode multi-select. Views:
    - dot plot per WP (party rows sorted by estimate, CI whiskers, **shared x-axis across WPs**),
    - trend chart: x = Wahlperiode (ordinal: 18,19,20,21…), y = metric, one line per party with
      CI band (light fill), direct labels at line ends, markers ≥ 8px; parties absent in a WP have gaps.
-   - metric description text from `summary.metrics[].description`.
+   - metric description text from `summary.metrics[].description` (German text in `MET_DE`, app.js;
+     metric select grouped Wortschatz / Lesbarkeit / Redestil).
+   - explainer box "Warum liegen AfD und Linke bei der Abwechslung vorn?" (open for MTLD, collapsed
+     for HD-D and the style metrics) linking to docs/findings-afd-mtld.md.
    - "Tabelle" disclosure with the full numbers (accessible table view), CSV download links.
 3. **Typische Wörter** (`#/woerter`): WP selector + party selector (chips); show top-N
    over-represented words as horizontal bars (length = zeta), count in tooltip; second column
