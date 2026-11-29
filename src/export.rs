@@ -110,7 +110,26 @@ pub fn export(conn: &Connection, out: &Path, o: &ExportOptions) -> Result<()> {
             }
         }
     }
-    let comments: i64 = conn.query_row("SELECT COUNT(*) FROM comment", [], |r| r.get(0))?;
+    // Count interjections only for the preferred version of each speech (XML over Zenodo),
+    // within the exported Wahlperioden.
+    let wp_cond = if o.wahlperioden.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "AND s.wahlperiode IN ({})",
+            o.wahlperioden.iter().map(u16::to_string).collect::<Vec<_>>().join(",")
+        )
+    };
+    let comments: i64 = conn.query_row(
+        &format!(
+            "SELECT COUNT(*) FROM comment c JOIN speech s ON s.id = c.speech_id
+             WHERE (s.source = 'bt-xml' OR NOT EXISTS (
+                   SELECT 1 FROM speech x WHERE x.rede_id = s.rede_id AND x.source = 'bt-xml'))
+               {wp_cond}"
+        ),
+        [],
+        |r| r.get(0),
+    )?;
     write_json(
         &dir.join("meta.json"),
         &json!({
