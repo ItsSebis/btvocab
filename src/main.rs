@@ -8,6 +8,7 @@ mod db;
 mod metrics;
 mod stats;
 mod text;
+mod words;
 mod zenodo;
 
 use std::path::PathBuf;
@@ -64,6 +65,33 @@ enum Command {
         #[arg(long, default_value_t = 1000)]
         bootstrap: usize,
     },
+    /// Distinctive vocabulary per party (weighted log-odds vs. other parties, per WP).
+    Words {
+        /// Wahlperioden (comma-separated). Empty = all.
+        #[arg(long, value_delimiter = ',', default_value = "20,21")]
+        wahlperiode: Vec<u16>,
+        /// Output CSV path. Default: <data-dir>/distinctive_words.csv.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Words per party and direction in the CSV.
+        #[arg(long, default_value_t = 100)]
+        top: usize,
+        /// Words per party shown in the console.
+        #[arg(long, default_value_t = 20)]
+        show: usize,
+        /// Minimum combined count for a word to be listed.
+        #[arg(long, default_value_t = 50)]
+        min_count: u64,
+        /// Prior strength (total pseudo-count alpha0).
+        #[arg(long, default_value_t = 10_000.0)]
+        prior_scale: f64,
+        /// Only MPs: exclude speeches given in a government role.
+        #[arg(long)]
+        exclude_government: bool,
+        /// Ignore speeches shorter than this many word tokens.
+        #[arg(long, default_value_t = 50)]
+        min_tokens: u32,
+    },
     /// Generate a static single-file HTML report.
     Report {
         /// Output HTML path. Default: <data-dir>/report.html.
@@ -107,6 +135,37 @@ fn main() -> Result<()> {
             analyze::write_summary_csv(&out, &groups)?;
             analyze::print_summary(&groups, &opts);
             eprintln!("\nsummary written to {}", out.display());
+            Ok(())
+        }
+        Command::Words {
+            wahlperiode,
+            out,
+            top,
+            show,
+            min_count,
+            prior_scale,
+            exclude_government,
+            min_tokens,
+        } => {
+            let mut conn = db::open(&db::db_path(&cli.data_dir))?;
+            analyze::compute(&mut conn)?;
+            let pop = analyze::SummaryOptions {
+                wahlperioden: wahlperiode,
+                min_tokens,
+                exclude_government,
+                min_speakers: 0,
+                bootstrap_iters: 0,
+            };
+            let wo = words::WordsOptions {
+                top_n: top,
+                min_count,
+                prior_scale,
+            };
+            let res = words::distinctive(&conn, &pop, &wo)?;
+            let out = out.unwrap_or_else(|| cli.data_dir.join("distinctive_words.csv"));
+            words::write_csv(&out, &res, &wo)?;
+            words::print(&res, &wo, show, 20_000);
+            eprintln!("\nwritten to {}", out.display());
             Ok(())
         }
         Command::Report { .. } => not_implemented("report"),

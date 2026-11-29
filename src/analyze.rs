@@ -14,7 +14,7 @@ use crate::stats;
 use crate::text::Stemmer;
 
 /// Bump when any metric algorithm changes; rows with an older version get recomputed.
-pub const METRICS_VERSION: i64 = 1;
+pub const METRICS_VERSION: i64 = 2; // 2: gendered forms (Bürger/-innen) as one token
 
 const BATCH: usize = 2_000;
 
@@ -145,11 +145,9 @@ pub struct GroupSummary {
     pub metrics: Vec<Option<stats::BootstrapCi>>,
 }
 
-fn load_rows(conn: &Connection, o: &SummaryOptions) -> Result<Vec<Row>> {
-    let cols: Vec<String> = SUMMARY_METRICS
-        .iter()
-        .map(|(c, _, _)| format!("m.{c}"))
-        .collect();
+/// SQL condition selecting the comparison population (aliases: `s` speech, `m` metrics).
+/// Contains one `?` per entry of `o.wahlperioden`; bind them in order.
+pub fn population_where(o: &SummaryOptions) -> String {
     let wp_filter = if o.wahlperioden.is_empty() {
         String::new()
     } else {
@@ -168,15 +166,26 @@ fn load_rows(conn: &Connection, o: &SummaryOptions) -> Result<Vec<Row>> {
     } else {
         "AND (s.role_kind IS NULL OR s.role_kind = 'regierung')"
     };
+    format!(
+        "m.version = {METRICS_VERSION} AND s.chair_suspect = 0
+           AND m.n_tokens >= {} AND s.party IS NOT NULL AND s.party NOT IN ({non_party})
+           {gov_filter} {wp_filter}",
+        o.min_tokens
+    )
+}
+
+fn load_rows(conn: &Connection, o: &SummaryOptions) -> Result<Vec<Row>> {
+    let cols: Vec<String> = SUMMARY_METRICS
+        .iter()
+        .map(|(c, _, _)| format!("m.{c}"))
+        .collect();
     let sql = format!(
         "SELECT s.wahlperiode, s.party, COALESCE(s.speaker_id, s.speaker_name, s.id),
                 s.role_kind = 'regierung', m.n_tokens, {}
          FROM speech s JOIN metrics m ON m.speech_id = s.id
-         WHERE m.version = {METRICS_VERSION} AND s.chair_suspect = 0
-           AND m.n_tokens >= {} AND s.party IS NOT NULL AND s.party NOT IN ({non_party})
-           {gov_filter} {wp_filter}",
+         WHERE {}",
         cols.join(", "),
-        o.min_tokens
+        population_where(o)
     );
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt

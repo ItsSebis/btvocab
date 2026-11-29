@@ -23,9 +23,11 @@ Plan: see PLAN.md. Data notes: docs/zenodo-cpp-bt.md.
 - [x] **Milestone 1**: `analyze` — incremental metrics table (METRICS_VERSION; 78k speeches in ~6 s on 8 cores), summary per WP×party with speaker-level means + 95% speaker-bootstrap CIs → `data/summary.csv`; flags `--exclude-government`, `--min-tokens`, `--wahlperiode`
   - Sanity: MTLD mildly length-dependent (inverted U, median 95–110 across length bins); HD-D flat >200 tokens. Party gap (AfD/Linke ~120 vs SPD/Grüne/Union ~104) larger than length effect.
 
+- [x] **Milestone 2**: `btvocab words` — Fightin' Words log-odds per party vs other parties of same WP, lowercased word forms, prior = WP-pooled counts (alpha0 10k) → `data/distinctive_words.csv` (~1.3 s). CIs (milestone 2b) done via speaker bootstrap in `analyze`.
+- [x] Tokenizer keeps gendered forms as one token ("Bürger/-innen" — protocols' rendering of spoken gendering); METRICS_VERSION=2
+
 ## In progress
 - [ ] `src/comments.rs` interjection parser: delegated to sonnet in worktree (branch `worktree-agent-*`; if session died: check `git branch --list 'worktree-agent-*'`, merge if tests pass, else redo; spec = Kind enum + Event{kind,parties,partial,whole_house,speaker,text}, canonical party labels)
-- [ ] Milestone 2: distinctive words per party (log-odds on lowercased word forms) → `data/distinctive_words.csv` + console top-N
 
 ## Next
 - [ ] `analyze`: compute per-speech metrics into `metrics` table + `metrics.csv`; party summary table (per-speech mean/median + per-speaker aggregation), WP 20–21 default, min-token filter

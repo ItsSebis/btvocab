@@ -8,10 +8,27 @@ use unicode_segmentation::UnicodeSegmentation;
 ///
 /// Pure numbers are dropped. `unicode_words` splits hyphenated compounds
 /// ("CDU-Fraktion" -> "CDU", "Fraktion"); that is accepted.
+/// Gendered forms are kept as one token: the protocols render spoken gendering as
+/// "Bürger/-innen" (also "*innen", ":innen", "_innen", "/innen", "/in").
 pub fn words(text: &str) -> Vec<&str> {
-    text.unicode_words()
-        .filter(|w| w.chars().any(char::is_alphabetic))
-        .collect()
+    const GENDER_SEPS: &[&str] = &["/-", "*", ":", "_", "/"];
+    let mut out: Vec<(usize, &str)> = Vec::new();
+    for (i, w) in text.unicode_word_indices() {
+        if matches!(w, "innen" | "in" | "Innen")
+            && let Some(&(pi, pw)) = out.last()
+        {
+            let gap = &text[pi + pw.len()..i];
+            if GENDER_SEPS.contains(&gap) {
+                let end = i + w.len();
+                *out.last_mut().unwrap() = (pi, &text[pi..end]);
+                continue;
+            }
+        }
+        if w.chars().any(char::is_alphabetic) {
+            out.push((i, w));
+        }
+    }
+    out.into_iter().map(|(_, w)| w).collect()
 }
 
 const ABBREVIATIONS: &[&str] = &[
@@ -183,6 +200,17 @@ mod tests {
         );
         assert_eq!(sentences("kein Satzende"), ["kein Satzende"]);
         assert!(sentences("   ").is_empty());
+    }
+
+    #[test]
+    fn gendered_forms_stay_one_token() {
+        assert_eq!(
+            words("Liebe Bürger/-innen, Kolleg*innen und Migrant:innen sowie Künstler/in!"),
+            vec!["Liebe", "Bürger/-innen", "Kolleg*innen", "und", "Migrant:innen", "sowie", "Künstler/in"]
+        );
+        // Not glued when separated by space or other words.
+        assert_eq!(words("von innen heraus"), vec!["von", "innen", "heraus"]);
+        assert_eq!(words("2024/in"), vec!["in"]);
     }
 
     #[test]
