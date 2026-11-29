@@ -6,6 +6,7 @@ mod analyze;
 mod comments;
 mod db;
 mod dip;
+mod emotion;
 mod export;
 mod fetch;
 mod interactions;

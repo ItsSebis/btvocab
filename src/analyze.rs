@@ -31,6 +31,7 @@ pub fn compute(conn: &mut Connection) -> Result<usize> {
     if todo == 0 {
         eprintln!("metrics up to date");
         style::compute_rare(conn, METRICS_VERSION)?;
+        crate::emotion::compute(conn)?;
         return Ok(0);
     }
     eprintln!("computing metrics for {todo} speeches…");
@@ -102,6 +103,7 @@ pub fn compute(conn: &mut Connection) -> Result<usize> {
     }
     eprintln!("metrics done in {:.1}s", start.elapsed().as_secs_f64());
     style::compute_rare(conn, METRICS_VERSION)?;
+    crate::emotion::compute(conn)?;
     Ok(done)
 }
 
@@ -130,7 +132,23 @@ pub const SUMMARY_METRICS: &[(&str, &str, usize)] = &[
     ("pct_rare", "%rare", 2),
     ("question_rate", "?/1k", 1),
     ("exclaim_rate", "!/1k", 1),
+    ("emo_negative", "neg/1k", 1),
+    ("emo_positive", "pos/1k", 1),
+    ("anger", "anger/1k", 1),
+    ("fear", "fear/1k", 1),
+    ("disgust", "disgust/1k", 1),
+    ("sadness", "sad/1k", 1),
+    ("joy", "joy/1k", 1),
+    ("enthusiasm", "enth/1k", 1),
+    ("pride", "pride/1k", 1),
+    ("hope", "hope/1k", 1),
 ];
+
+/// SQL expression for a summary metric: ed8 emotions live in `metrics_emotion` (alias `e`).
+fn metric_column(key: &str) -> String {
+    let emo = key.starts_with("emo_") || crate::emotion::EMOTIONS.contains(&key);
+    format!("{}.{key}", if emo { "e" } else { "m" })
+}
 
 /// Groups that are not parties and never enter the comparison.
 pub const NON_PARTY_GROUPS: &[&str] = &[
@@ -196,14 +214,16 @@ pub fn population_where(o: &SummaryOptions) -> String {
 fn load_rows(conn: &Connection, o: &SummaryOptions) -> Result<Vec<Row>> {
     let cols: Vec<String> = SUMMARY_METRICS
         .iter()
-        .map(|(c, _, _)| format!("m.{c}"))
+        .map(|(c, _, _)| metric_column(c))
         .collect();
     let sql = format!(
         "SELECT s.wahlperiode, s.party, COALESCE(s.speaker_id, s.speaker_name, s.id),
                 s.role_kind = 'regierung', m.n_tokens, {}
          FROM speech s JOIN metrics m ON m.speech_id = s.id
+              LEFT JOIN metrics_emotion e ON e.speech_id = s.id AND e.version = {}
          WHERE {}",
         cols.join(", "),
+        crate::emotion::EMOTION_VERSION,
         population_where(o)
     );
     let mut stmt = conn.prepare(&sql)?;

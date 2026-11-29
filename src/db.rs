@@ -94,6 +94,16 @@ CREATE TABLE IF NOT EXISTS metrics (
     pct_rare         REAL                -- second pass, per WP (style::compute_rare)
 ) WITHOUT ROWID;
 
+-- ed8 emotion rates per 1,000 tokens (src/emotion.rs). `version` = emotion::EMOTION_VERSION.
+CREATE TABLE IF NOT EXISTS metrics_emotion (
+    speech_id    TEXT PRIMARY KEY REFERENCES speech(id) ON DELETE CASCADE,
+    version      INTEGER NOT NULL,
+    n_tokens     INTEGER NOT NULL,
+    anger REAL, fear REAL, disgust REAL, sadness REAL,
+    joy REAL, enthusiasm REAL, pride REAL, hope REAL,
+    emo_negative REAL, emo_positive REAL
+) WITHOUT ROWID;
+
 -- Fingerprint of each WP's speeches at the last rare-word pass.
 CREATE TABLE IF NOT EXISTS rare_state (
     wahlperiode INTEGER PRIMARY KEY,

@@ -33,8 +33,39 @@ const MET_DE = {
     description: 'Fragezeichen je 1.000 Wörter – meist rhetorische Fragen.' },
   exclaim_rate: { label: 'Ausrufe je 1.000 Wörter', short: '!/1.000', hint: 'höher = mehr Ausrufe', group: 'Redestil',
     description: 'Ausrufezeichen je 1.000 Wörter. Die Zeichensetzung stammt von den Stenografen und gibt die Betonung im Vortrag wieder.' },
+  emo_negative: { label: 'Negative Emotionen je 1.000 Wörter', short: 'Negative Emotionen/1.000', hint: 'höher = mehr negative emotionen-Wörter', group: 'Emotionen (Wörterbuch ed8)',
+    description: 'Emotionswörter nach dem Wörterbuch ed8 (Widmann & Wich 2023) je 1.000 Wörter: Wörter für Ärger, Angst, Ekel und Traurigkeit (ein Wort zählt einmal, auch wenn es mehreren Emotionen zugeordnet ist). Verneinte Begriffe („keine Gefahr“) zählen nicht.' },
+  emo_positive: { label: 'Positive Emotionen je 1.000 Wörter', short: 'Positive Emotionen/1.000', hint: 'höher = mehr positive emotionen-Wörter', group: 'Emotionen (Wörterbuch ed8)',
+    description: 'Emotionswörter nach dem Wörterbuch ed8 (Widmann & Wich 2023) je 1.000 Wörter: Wörter für Freude, Begeisterung, Stolz und Hoffnung. Höflichkeitsformeln („Liebe Kolleginnen“, „Vielen Dank“) sind ausgenommen. Verneinte Begriffe („keine Gefahr“) zählen nicht.' },
+  anger: { label: 'Ärger je 1.000 Wörter', short: 'Ärger/1.000', hint: 'höher = mehr Ärger-Wörter', group: 'Emotionen (Wörterbuch ed8)',
+    description: 'Emotionswörter nach dem Wörterbuch ed8 (Widmann & Wich 2023) je 1.000 Wörter: z. B. „Skandal“, „absurd“, „Wut“, „Heuchelei“. Verneinte Begriffe („keine Gefahr“) zählen nicht.' },
+  fear: { label: 'Angst je 1.000 Wörter', short: 'Angst/1.000', hint: 'höher = mehr Angst-Wörter', group: 'Emotionen (Wörterbuch ed8)',
+    description: 'Emotionswörter nach dem Wörterbuch ed8 (Widmann & Wich 2023) je 1.000 Wörter: z. B. „Gefahr“, „Krise“, „Bedrohung“, „Angst“. Verneinte Begriffe („keine Gefahr“) zählen nicht.' },
+  disgust: { label: 'Ekel je 1.000 Wörter', short: 'Ekel/1.000', hint: 'höher = mehr Ekel-Wörter', group: 'Emotionen (Wörterbuch ed8)',
+    description: 'Emotionswörter nach dem Wörterbuch ed8 (Widmann & Wich 2023) je 1.000 Wörter: z. B. „widerlich“, „schäbig“, „verlogen“. Verneinte Begriffe („keine Gefahr“) zählen nicht.' },
+  sadness: { label: 'Traurigkeit je 1.000 Wörter', short: 'Traurigkeit/1.000', hint: 'höher = mehr Traurigkeit-Wörter', group: 'Emotionen (Wörterbuch ed8)',
+    description: 'Emotionswörter nach dem Wörterbuch ed8 (Widmann & Wich 2023) je 1.000 Wörter: z. B. „Armut“, „Opfer“, „leiden“. Verneinte Begriffe („keine Gefahr“) zählen nicht.' },
+  joy: { label: 'Freude je 1.000 Wörter', short: 'Freude/1.000', hint: 'höher = mehr Freude-Wörter', group: 'Emotionen (Wörterbuch ed8)',
+    description: 'Emotionswörter nach dem Wörterbuch ed8 (Widmann & Wich 2023) je 1.000 Wörter: z. B. „gut“, „schön“, „freue“, „Wohlstand“. Verneinte Begriffe („keine Gefahr“) zählen nicht.' },
+  enthusiasm: { label: 'Begeisterung je 1.000 Wörter', short: 'Begeisterung/1.000', hint: 'höher = mehr Begeisterung-Wörter', group: 'Emotionen (Wörterbuch ed8)',
+    description: 'Emotionswörter nach dem Wörterbuch ed8 (Widmann & Wich 2023) je 1.000 Wörter: z. B. „schaffen“, „stärken“, „besser“, „investieren“. Verneinte Begriffe („keine Gefahr“) zählen nicht.' },
+  pride: { label: 'Stolz je 1.000 Wörter', short: 'Stolz/1.000', hint: 'höher = mehr Stolz-Wörter', group: 'Emotionen (Wörterbuch ed8)',
+    description: 'Emotionswörter nach dem Wörterbuch ed8 (Widmann & Wich 2023) je 1.000 Wörter: z. B. „Freiheit“, „ehrlich“, „hervorragend“. Verneinte Begriffe („keine Gefahr“) zählen nicht.' },
+  hope: { label: 'Hoffnung je 1.000 Wörter', short: 'Hoffnung/1.000', hint: 'höher = mehr Hoffnung-Wörter', group: 'Emotionen (Wörterbuch ed8)',
+    description: 'Emotionswörter nach dem Wörterbuch ed8 (Widmann & Wich 2023) je 1.000 Wörter: z. B. „Sicherheit“, „Vertrauen“, „Frieden“. Verneinte Begriffe („keine Gefahr“) zählen nicht.' },
 };
 const STYLE_KEYS = ['pct_function', 'wir_rate', 'sie_rate', 'pct_rare'];
+const isEmotion = (k) => k.startsWith('emo_') || ['anger', 'fear', 'disgust', 'sadness', 'joy', 'enthusiasm', 'pride', 'hope'].includes(k);
+function emotionNote() {
+  return h('details', { class: 'box explainer' },
+    h('summary', {}, h('b', { text: 'Wie werden Emotionen gemessen – und was heißt das?' })),
+    h('p', { text: 'Gezählt werden Wörter aus dem Wörterbuch ed8, das für deutsche politische Texte entwickelt und an Bundestagsreden geprüft wurde (Widmann & Wich 2023). Es ordnet rund 20.000 Wortformen acht Emotionen zu. Ein Wörterbuch erkennt keine Ironie und keinen Zusammenhang: „Sicherheit“ zählt als Hoffnung, „Krieg“ als Angst – auch in einer nüchternen Debatte über Verteidigung. Die Werte zeigen daher auch, über welche Themen eine Fraktion spricht.' }),
+    h('ul', {},
+      h('li', { text: 'Regierungsfraktionen verwenden durchweg mehr positive Emotionswörter: Sie stellen eigene Vorhaben vor („stärken“, „investieren“, „schaffen“). Die Union lag in der Opposition deutlich niedriger als in Regierungszeiten; bei Grünen und FDP ist es ebenso.' }),
+      h('li', { text: 'Die meisten negativen Emotionswörter kommen von den Fraktionen am Rand: PDS bzw. Die Linke in jeder Wahlperiode seit 1998, seit 2017 auch die AfD, 2024/25 das BSW.' }),
+      h('li', { text: 'Abweichung vom Original-Wörterbuch: Anreden und Höflichkeitsformeln („Liebe Kolleginnen und Kollegen“, „Vielen Dank“) werden nicht gezählt – sie sind im Parlament Ritual, keine Emotion.' }),
+      h('li', { text: 'Wörterbuchwerte sind eine grobe Näherung. Ein Vergleich innerhalb gleicher Themen und eine Prüfung mit einem Sprachmodell an Stichproben sind geplant.' })));
+}
 const KINDS = { applause: 'Beifall', heckle: 'Zwischenrufe', laughter: 'Lachen', amusement: 'Heiterkeit', objection: 'Widerspruch', agreement: 'Zustimmung' };
 const kindLabel = (k) => KINDS[k] || k;
 
@@ -287,6 +318,7 @@ async function pageMetrics(v, params) {
     put(content, 
       h('p', { class: 'metric-desc' }, h('b', { text: met.label + '. ' }), met.description),
       ['mtld', 'hdd', ...STYLE_KEYS].includes(met.key) ? explainer(met.key) : null,
+      isEmotion(met.key) ? emotionNote() : null,
       h('h2', { text: 'Nach Wahlperiode' }),
       h('p', { class: 'sub', text: `${POPS[st.pop] || st.pop}${st.pop === 'mps' ? ' (ohne Reden von Regierungsmitgliedern)' : ''}. Sortiert nach Wert; alle Felder teilen dieselbe Achse. Rechts der Mittelwert.` }),
       h('div', { class: 'multiples' }, panels.map((p) => h('div', { class: 'panel' },
@@ -453,6 +485,7 @@ async function pageMethod(v) {
         h('li', { text: 'Zerlegung in einzelne Reden mit Redner:in, Fraktion und Rolle (Abgeordnete oder Regierungsmitglied). Kommentare im Text – Beifall, Zwischenrufe, Lachen usw. – werden abgetrennt und nach Art und Fraktion klassifiziert.' }),
         h('li', { text: `Kennzahlen je Rede: Abwechslung auf Basis von Wortstämmen, Redestil auf Basis der Wortformen (Liste der Funktionswörter im Quellcode). Reden mit weniger als ${fmt(P.min_tokens || 0)} Wörtern werden nicht ausgewertet.` }),
         h('li', { text: `Aggregation: Zuerst wird je Redner:in gemittelt, dann über alle Redenden einer Fraktion – jede Person zählt gleich, unabhängig davon, wie oft sie spricht. Das ${fmt((P.ci_level || 0.95) * 100)}-%-Konfidenzintervall stammt aus einem Bootstrap über Redende (${fmt(P.bootstrap_iters || 0)} Wiederholungen).` }),
+        h('li', { text: 'Emotionen: Wörterbuch ed8 (Widmann & Wich 2023, Political Analysis 31(4), doi:10.1017/pan.2022.15; Daten CC0), exakte Wortformen, verneinte Begriffe („nicht“, „kein“ + Wort) ausgenommen, Höflichkeitsformeln ausgenommen; je 1.000 Wörter.' }),
         h('li', { text: 'Typische Wörter: gewichtete Log-Odds mit informativem Dirichlet-Prior (Monroe, Colaresi & Quinn 2008), jede Fraktion gegen alle übrigen derselben Wahlperiode.' }),
         h('li', { text: 'Export als JSON und CSV; diese Seite erzeugt alle Diagramme direkt im Browser aus diesen Dateien.' })),
       h('h2', { text: 'Kennzahlen' }),

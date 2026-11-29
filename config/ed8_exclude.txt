@@ -1,0 +1,7 @@
+# Dictionary terms ignored in parliamentary speech (deviation from plain ed8, see src/emotion.rs).
+# Salutations and courtesy formulas are register, not emotion: "Liebe Kolleginnen und Kollegen",
+# "Sehr geehrte/verehrte …", "Vielen/Herzlichen Dank", "Danke". In WP 21 they made up the four most
+# frequent positive hits (liebe, dank, danke, herzlichen) and swamped joy/pride.
+liebe lieber lieben liebes
+geehrte geehrter geehrten verehrte verehrter verehrten
+dank danke herzlichen herzlich

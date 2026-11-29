@@ -1,6 +1,20 @@
 # Plan: fact-checking and emotional argumentation
 
-Status: plan only (2026-11-29). Nothing implemented yet. Decisions needed are listed at the end.
+Status (2026-11-29): **§1a implemented** (ed8 dictionary baseline, `src/emotion.rs`, table
+`metrics_emotion`, on the website under Kennzahl → "Emotionen"). Everything else is still a plan;
+decisions needed are listed at the end.
+
+### 1a results (MPs only, WP 14–21)
+- Positive emotion words track **government participation**: CDU/CSU 17.0/17.5 (opposition WP 14/15)
+  → 21.5 (WP 16, governing); FDP 18.6 → 22.4 (WP 17); Grüne 20.4 → 23.8 → 20.9 (WP 19/20/21).
+- Negative emotion words are highest at the **outsider poles**: PDS/Linke in every WP (WP 21: 19.8
+  per 1,000 vs AfD 15.7, Grüne 13.8, SPD 11.3, Union 10.9); BSW 18.6 in WP 20.
+- Deviation from plain ed8: parliamentary courtesy terms (liebe, dank, danke, herzlichen, geehrte,
+  verehrte, …; `config/ed8_exclude.txt`) are excluded — before that, the four most frequent
+  "positive" hits in WP 21 were salutations/thanks.
+- Known noise: topic words carry emotion labels (sicherheit → hope, krieg/gewalt → fear/anger,
+  armut → sadness), so party differences partly reflect topics → §1c (topic × emotion) is the fix;
+  LLM validation (§1b) still open.
 
 ## 0. Framing — what can and cannot be measured
 

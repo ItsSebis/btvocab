@@ -66,7 +66,7 @@ Plan: see PLAN.md. Data notes: docs/zenodo-cpp-bt.md.
 - [x] Style metrics (src/style.rs, config/function_words.txt): pct_function, wir_rate, sie_rate, question_rate, exclaim_rate per speech (METRICS_VERSION 3); pct_rare in a 2nd pass per WP (table rare_state, fingerprint → only changed WPs redone). New metrics columns are added in place (db::ADDED_COLUMNS), no schema rebuild.
 - [x] Website: MTLD = "Abwechslung im Wortgebrauch", explainer box, grouped metric select, PDS coloured like Linke.
 - [ ] Segmenter milestones 2–5 + role-interjection fix: running in a worktree agent (branch worktree-agent-*); merge when it reports.
-- [ ] ed8 emotions: dictionary downloaded to data/ed8/ed8.yml (CC0, Dataverse doi:10.7910/DVN/C9SAIX, file id 6193602). Format: full inflected lowercase forms, no wildcards; authors compound negators (nicht/nichts/kein/keine/keinen + next token) so negated terms don't count; denominator = all tokens.
+- [x] ed8 emotions implemented (src/emotion.rs, metrics_emotion, EMOTION_VERSION 2; config/ed8.yml shipped, CC0; courtesy terms excluded via config/ed8_exclude.txt); website group "Emotionen" + explainer; results in docs/factcheck-emotion.md. Next: §1c topic × emotion (needs CAP topic coding → LLM key) and §1b validation. Original note: dictionary downloaded to data/ed8/ed8.yml (CC0, Dataverse doi:10.7910/DVN/C9SAIX, file id 6193602). Format: full inflected lowercase forms, no wildcards; authors compound negators (nicht/nichts/kein/keine/keinen + next token) so negated terms don't count; denominator = all tokens.
 
 ## Next
 - [ ] Historical WP 1–17: implement docs/historical.md plan (oldtext.rs segmenter, validate on WP 18 archive text vs WP 18 XML)

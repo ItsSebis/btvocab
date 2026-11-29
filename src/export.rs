@@ -41,6 +41,16 @@ fn metric_info() -> Value {
         ("pct_rare", ("Rare words (%)", "Share of tokens whose lowercased form occurs at most 3 times in the whole Wahlperiode. Compare within a WP only.")),
         ("question_rate", ("Questions per 1,000 words", "Question marks per 1,000 words.")),
         ("exclaim_rate", ("Exclamations per 1,000 words", "Exclamation marks per 1,000 words.")),
+        ("emo_negative", ("Negative emotions (ed8) per 1,000 words", "ed8 dictionary (Widmann & Wich 2023): negative emotions words per 1,000 words; negated terms (nicht/kein + term) not counted.")),
+        ("emo_positive", ("Positive emotions (ed8) per 1,000 words", "ed8 dictionary (Widmann & Wich 2023): positive emotions words per 1,000 words; negated terms (nicht/kein + term) not counted.")),
+        ("anger", ("Anger (ed8) per 1,000 words", "ed8 dictionary (Widmann & Wich 2023): anger words per 1,000 words; negated terms (nicht/kein + term) not counted.")),
+        ("fear", ("Fear (ed8) per 1,000 words", "ed8 dictionary (Widmann & Wich 2023): fear words per 1,000 words; negated terms (nicht/kein + term) not counted.")),
+        ("disgust", ("Disgust (ed8) per 1,000 words", "ed8 dictionary (Widmann & Wich 2023): disgust words per 1,000 words; negated terms (nicht/kein + term) not counted.")),
+        ("sadness", ("Sadness (ed8) per 1,000 words", "ed8 dictionary (Widmann & Wich 2023): sadness words per 1,000 words; negated terms (nicht/kein + term) not counted.")),
+        ("joy", ("Joy (ed8) per 1,000 words", "ed8 dictionary (Widmann & Wich 2023): joy words per 1,000 words; negated terms (nicht/kein + term) not counted.")),
+        ("enthusiasm", ("Enthusiasm (ed8) per 1,000 words", "ed8 dictionary (Widmann & Wich 2023): enthusiasm words per 1,000 words; negated terms (nicht/kein + term) not counted.")),
+        ("pride", ("Pride (ed8) per 1,000 words", "ed8 dictionary (Widmann & Wich 2023): pride words per 1,000 words; negated terms (nicht/kein + term) not counted.")),
+        ("hope", ("Hope (ed8) per 1,000 words", "ed8 dictionary (Widmann & Wich 2023): hope words per 1,000 words; negated terms (nicht/kein + term) not counted.")),
     ]);
     Value::Array(
         SUMMARY_METRICS
