@@ -10,10 +10,12 @@ mod export;
 mod fetch;
 mod interactions;
 mod metrics;
+mod oldtext;
 mod parse;
 mod report;
 mod stats;
 mod text;
+mod textarchive;
 mod words;
 mod xmlparse;
 mod zenodo;
@@ -52,10 +54,41 @@ enum Command {
         archive: bool,
     },
     /// Parse downloaded official XML (WP 18+) into speeches, comments and quotes (incremental).
+    /// With --archive: parse the plain-text archives ppNN.zip (WP 1-17) instead (source 'bt-text').
     Parse {
         /// Re-parse all protocols even if unchanged.
         #[arg(long)]
         force: bool,
+        /// Parse the text archives in <data-dir>/raw/archive (see `fetch --archive`).
+        #[arg(long)]
+        archive: bool,
+        /// Wahlperioden for --archive, e.g. "14-17".
+        #[arg(long, default_value = "14-17")]
+        wahlperiode: String,
+        /// With --archive: also store text speeches of WPs that have official XML (WP 18+).
+        #[arg(long)]
+        include_overlap: bool,
+    },
+    /// Validate the text segmenter against the official XML of the same sessions (WP 18).
+    ValidateText {
+        /// Wahlperiode with both a text archive and XML.
+        #[arg(long, default_value_t = 18)]
+        wahlperiode: u16,
+        /// Only these session numbers, e.g. "50,51".
+        #[arg(long, value_delimiter = ',')]
+        sessions: Option<Vec<u32>>,
+        /// Print unmatched speeches, party disagreements and word-ratio outliers.
+        #[arg(long)]
+        verbose: bool,
+        /// Print the speeches of both sources side by side.
+        #[arg(long)]
+        dump: bool,
+        /// Print the full text of these speech ids (XML "ID…" or text "T…").
+        #[arg(long, value_delimiter = ',')]
+        show: Vec<String>,
+        /// Number of worst sessions to list.
+        #[arg(long, default_value_t = 10)]
+        worst: usize,
     },
     /// Compute per-speech metrics (MTLD, readability, rarity, ...).
     Analyze {
@@ -183,7 +216,33 @@ fn main() -> Result<()> {
             );
             Ok(())
         }
-        Command::Parse { force } => {
+        Command::Parse { force, archive: true, wahlperiode, include_overlap } => {
+            let mut conn = db::open(&db::db_path(&cli.data_dir))?;
+            let t = std::time::Instant::now();
+            let st = textarchive::store_archives(
+                &mut conn,
+                &cli.data_dir,
+                &parse_wp_list(&wahlperiode)?,
+                force,
+                include_overlap,
+            )?;
+            eprintln!(
+                "{} archives: {} parsed into {} sessions / {} speeches, {} unchanged ({:.1}s)",
+                st.archives,
+                st.archives - st.skipped,
+                st.sessions,
+                st.speeches,
+                st.skipped,
+                t.elapsed().as_secs_f64()
+            );
+            Ok(())
+        }
+        Command::ValidateText { wahlperiode, sessions, verbose, dump, show, worst } => textarchive::validate(
+            &cli.data_dir,
+            wahlperiode,
+            &textarchive::ValidateOptions { sessions, verbose, dump, show, worst },
+        ),
+        Command::Parse { force, .. } => {
             let mut conn = db::open(&db::db_path(&cli.data_dir))?;
             let st = parse::parse_all(&mut conn, &cli.data_dir, force)?;
             eprintln!(

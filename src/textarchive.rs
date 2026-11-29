@@ -1,0 +1,891 @@
+//! Plain-text protocol archives (`ppNN.zip`, WP 1–18): parse into the speech table
+//! (`parse --archive`, source `bt-text`) and validate the segmenter against the WP 18 XML
+//! (`validate-text`).
+//!
+//! Incremental parsing: table `archive` stores the fingerprint of each parsed WP zip; an
+//! unchanged zip is skipped unless `--force`.
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use anyhow::{Context, Result, bail};
+use rayon::prelude::*;
+use rusqlite::{Connection, params};
+
+use crate::dip::fingerprint;
+use crate::oldtext::{self, TextStats};
+use crate::xmlparse::{self, Protocol, Speech};
+use crate::zenodo::{infer_parties, normalize_role, role_kind};
+
+pub const SOURCE: &str = "bt-text";
+/// First WP with official XML; text speeches of this WP and later are not stored by default.
+pub const FIRST_XML_WP: u16 = 18;
+
+pub fn archive_path(data_dir: &Path, wp: u16) -> PathBuf {
+    data_dir.join(format!("raw/archive/pp{wp:02}.zip"))
+}
+
+/// All session documents of an archive: (entry name, document).
+pub fn read_archive(bytes: &[u8]) -> Result<Vec<(String, oldtext::ArchiveDoc)>> {
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).context("reading zip")?;
+    let mut out = Vec::new();
+    for i in 0..zip.len() {
+        let mut e = zip.by_index(i)?;
+        let name = e.name()?.to_string();
+        if !name.ends_with(".xml") {
+            continue;
+        }
+        let mut buf = Vec::new();
+        e.read_to_end(&mut buf)?;
+        let s = String::from_utf8_lossy(&buf);
+        if let Some(doc) = oldtext::read_archive_doc(&s) {
+            out.push((name, doc));
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
+pub struct ParsedArchive {
+    pub protocols: Vec<Protocol>,
+    pub stats: TextStats,
+    pub failed: Vec<String>,
+}
+
+/// Parse all sessions of one WP archive (in parallel).
+pub fn parse_archive(wp: u16, bytes: &[u8]) -> Result<ParsedArchive> {
+    let docs = read_archive(bytes)?;
+    let res: Vec<_> = docs
+        .par_iter()
+        .map(|(name, d)| {
+            let w = if d.wahlperiode > 0 { d.wahlperiode } else { wp };
+            (name, oldtext::parse_text_protocol_stats(w, &d.text, &d.nr, &d.date))
+        })
+        .collect();
+    let mut out = ParsedArchive { protocols: Vec::new(), stats: TextStats::default(), failed: Vec::new() };
+    for (name, r) in res {
+        match r {
+            Ok((ps, st)) => {
+                out.stats.merge(&st);
+                out.protocols.extend(ps);
+            }
+            Err(e) => out.failed.push(format!("{name}: {e:#}")),
+        }
+    }
+    Ok(out)
+}
+
+fn opt(s: &Option<String>) -> Option<&str> {
+    s.as_deref().map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn speaker_name(sp: &xmlparse::Speaker) -> Option<String> {
+    let parts: Vec<&str> =
+        [&sp.titel, &sp.vorname, &sp.namenszusatz, &sp.nachname].into_iter().filter_map(opt).collect();
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
+fn speech_role(sp: &Speech) -> Option<String> {
+    opt(&sp.speaker.rolle_lang)
+        .map(normalize_role)
+        .or_else(|| opt(&sp.speaker.bdland).map(|l| format!("Mitglied des Bundesrates ({l})")))
+}
+
+pub struct StoreStats {
+    pub archives: usize,
+    pub skipped: usize,
+    pub sessions: usize,
+    pub speeches: usize,
+    pub per_wp: Vec<(u16, usize, usize)>,
+}
+
+/// `parse --archive`: parse the text archives of the given WPs into the speech table.
+pub fn store_archives(
+    conn: &mut Connection,
+    data_dir: &Path,
+    wps: &[u16],
+    force: bool,
+    include_overlap: bool,
+) -> Result<StoreStats> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS archive (
+            wahlperiode INTEGER PRIMARY KEY,
+            path        TEXT NOT NULL,
+            hash        TEXT NOT NULL,      -- fingerprint of the zip at last successful parse
+            sessions    INTEGER NOT NULL,
+            speeches    INTEGER NOT NULL,
+            parsed_at   TEXT NOT NULL
+        );",
+    )?;
+    let mut st = StoreStats { archives: 0, skipped: 0, sessions: 0, speeches: 0, per_wp: Vec::new() };
+    for &wp in wps {
+        if wp >= FIRST_XML_WP && !include_overlap {
+            eprintln!("WP {wp}: has official XML (use `parse`); skipped (pass --include-overlap to store text speeches too)");
+            continue;
+        }
+        let path = archive_path(data_dir, wp);
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("WP {wp}: {}: {e} (run `fetch --archive --wahlperiode {wp}`)", path.display());
+                continue;
+            }
+        };
+        st.archives += 1;
+        let fp = fingerprint(&bytes);
+        let old: Option<String> = conn
+            .query_row("SELECT hash FROM archive WHERE wahlperiode = ?1", [wp], |r| r.get(0))
+            .ok();
+        if !force && old.as_deref() == Some(fp.as_str()) {
+            eprintln!("WP {wp}: unchanged, skipped");
+            st.skipped += 1;
+            continue;
+        }
+        let t = Instant::now();
+        let pa = parse_archive(wp, &bytes)?;
+        for f in &pa.failed {
+            eprintln!("  WP {wp}: {f}");
+        }
+        let n_unknown: usize = pa.stats.unknown_parties.values().sum();
+        if n_unknown > 0 {
+            let mut v: Vec<_> = pa.stats.unknown_parties.iter().collect();
+            v.sort_by(|a, b| b.1.cmp(a.1));
+            let top: Vec<String> = v.iter().take(8).map(|(k, n)| format!("{k:?}×{n}")).collect();
+            eprintln!("  WP {wp}: {n_unknown} heads with unknown party labels: {}", top.join(", "));
+        }
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM speech WHERE source = ?1 AND wahlperiode = ?2", params![SOURCE, wp])?;
+        let mut n_speeches = 0;
+        {
+            let mut ins = tx.prepare(
+                "INSERT INTO speech (id, rede_id, source, wahlperiode, session, date, speaker_id,
+                    speaker_name, fraktion, party, role, role_kind, chair_suspect, top_id, top_title, text)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?8, ?9, ?10, 0, ?11, ?12, ?13)",
+            )?;
+            let mut ins_c = tx.prepare("INSERT INTO comment (speech_id, seq, text) VALUES (?1, ?2, ?3)")?;
+            let mut ins_q = tx.prepare("INSERT INTO quote (speech_id, seq, text) VALUES (?1, ?2, ?3)")?;
+            let mut seen = std::collections::HashSet::new();
+            for p in &pa.protocols {
+                for sp in &p.speeches {
+                    let mut sid = format!("txt:{}", sp.rede_id);
+                    // Duplicate session documents in an archive: keep both, suffix the 2nd.
+                    let mut n = 1;
+                    while !seen.insert(sid.clone()) {
+                        n += 1;
+                        sid = format!("txt:{}#{n}", sp.rede_id);
+                    }
+                    let role = speech_role(sp);
+                    ins.execute(params![
+                        sid,
+                        sp.rede_id,
+                        SOURCE,
+                        p.wahlperiode,
+                        p.session,
+                        p.date,
+                        speaker_name(&sp.speaker),
+                        opt(&sp.speaker.fraktion),
+                        role,
+                        role.as_deref().map(role_kind),
+                        sp.top_id,
+                        sp.top_title,
+                        sp.main_text(),
+                    ])?;
+                    for (i, c) in sp.comments.iter().enumerate() {
+                        ins_c.execute(params![sid, i as i64, c])?;
+                    }
+                    for (i, q) in sp.quotes.iter().enumerate() {
+                        ins_q.execute(params![sid, i as i64, q])?;
+                    }
+                    n_speeches += 1;
+                }
+            }
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO archive (wahlperiode, path, hash, sessions, speeches, parsed_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                wp,
+                format!("raw/archive/pp{wp:02}.zip"),
+                fp,
+                pa.protocols.len() as i64,
+                n_speeches as i64,
+                crate::fetch::now_iso()
+            ],
+        )?;
+        tx.commit()?;
+        eprintln!(
+            "WP {wp}: {} sessions, {n_speeches} speeches ({} failed files) in {:.1}s",
+            pa.protocols.len(),
+            pa.failed.len(),
+            t.elapsed().as_secs_f64()
+        );
+        st.sessions += pa.protocols.len();
+        st.speeches += n_speeches;
+        st.per_wp.push((wp, pa.protocols.len(), n_speeches));
+    }
+    let tx = conn.transaction()?;
+    infer_parties(&tx)?;
+    tx.commit()?;
+    Ok(st)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Validation against the XML of the same session
+
+/// Alignment key: lowercase surname, letters only.
+fn name_key(s: Option<&str>) -> String {
+    // XML nachname sometimes includes the particle ("de Maizière"); heads give the last word.
+    // Spelling of non-German letters differs between sources ("Dağdelen"/"Dagdelen").
+    let last = s.unwrap_or("").split_whitespace().last().unwrap_or("");
+    last.chars()
+        .filter(|c| c.is_alphabetic())
+        .flat_map(char::to_lowercase)
+        .map(|c| match c {
+            'à' | 'á' | 'â' | 'ã' | 'å' | 'ă' | 'ą' => 'a',
+            'ç' | 'ć' | 'č' => 'c',
+            'è' | 'é' | 'ê' | 'ë' | 'ę' | 'ě' => 'e',
+            'ğ' => 'g',
+            'ì' | 'í' | 'î' | 'ï' | 'ı' => 'i',
+            'ł' => 'l',
+            'ñ' | 'ń' | 'ň' => 'n',
+            'ò' | 'ó' | 'ô' | 'õ' | 'ø' => 'o',
+            'ř' => 'r',
+            'ś' | 'š' | 'ş' => 's',
+            'ù' | 'ú' | 'û' | 'ů' => 'u',
+            'ý' => 'y',
+            'ź' | 'ż' | 'ž' => 'z',
+            c => c,
+        })
+        .collect()
+}
+
+/// Longest common subsequence alignment; returns matched index pairs (a, b).
+pub fn align(a: &[String], b: &[String]) -> Vec<(usize, usize)> {
+    let (n, m) = (a.len(), b.len());
+    let mut dp = vec![0u32; (n + 1) * (m + 1)];
+    let w = m + 1;
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            dp[i * w + j] = if a[i] == b[j] {
+                dp[(i + 1) * w + j + 1] + 1
+            } else {
+                dp[(i + 1) * w + j].max(dp[i * w + j + 1])
+            };
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    let mut out = Vec::new();
+    while i < n && j < m {
+        if a[i] == b[j] {
+            out.push((i, j));
+            i += 1;
+            j += 1;
+        } else if dp[(i + 1) * w + j] >= dp[i * w + j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    out
+}
+
+fn n_words(s: &str) -> usize {
+    s.split_whitespace().count()
+}
+
+fn is_chair_speech(s: &Speech) -> bool {
+    opt(&s.speaker.rolle_lang).is_some_and(|r| role_kind(&normalize_role(r)) == "chair")
+}
+
+/// Document order of an XML protocol: `<rede>` elements and "loose" speaker heads outside any
+/// `<rede>` (early WP 18 files keep Fragestunde/Befragung turns unstructured). Loose turns are
+/// not speeches in the XML, so text speeches aligned to them are excluded from the comparison.
+#[derive(Debug, Clone, PartialEq)]
+enum XEntry {
+    Rede,
+    Loose(String),
+}
+
+fn xml_entries(xml: &[u8]) -> Vec<XEntry> {
+    use quick_xml::events::Event;
+    let mut rd = quick_xml::Reader::from_reader(xml);
+    rd.config_mut().expand_empty_elements = true;
+    let (mut in_rede, mut skip) = (0u32, 0u32);
+    let (mut in_p, mut in_nach) = (false, false);
+    let mut nach = String::new();
+    let mut out = Vec::new();
+    let mut buf = Vec::new();
+    loop {
+        match rd.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) => match e.name().as_ref() {
+                "vorspann" | "rednerliste" => skip += 1,
+                "rede" if skip == 0 => {
+                    if in_rede == 0 {
+                        out.push(XEntry::Rede);
+                    }
+                    in_rede += 1;
+                }
+                "p" if skip == 0 && in_rede == 0 => {
+                    let k = e.try_get_attribute("klasse").ok().flatten().map(|a| a.value.into_owned());
+                    if k.as_deref() == Some("redner") {
+                        in_p = true;
+                        nach.clear();
+                    }
+                }
+                "nachname" if in_p => in_nach = true,
+                _ => {}
+            },
+            Ok(Event::End(e)) => match e.name().as_ref() {
+                "vorspann" | "rednerliste" => skip = skip.saturating_sub(1),
+                "rede" if skip == 0 => in_rede = in_rede.saturating_sub(1),
+                "p" if in_p => {
+                    in_p = false;
+                    out.push(XEntry::Loose(name_key(Some(&nach))));
+                }
+                "nachname" => in_nach = false,
+                _ => {}
+            },
+            Ok(Event::Text(t)) if in_nach => nach.push_str(&t.xml10_content()),
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    out
+}
+
+/// A unit of comparison: a whole speech, or (turn level) one speaker's run inside a speech.
+#[derive(Debug, Clone)]
+struct Unit<'a> {
+    key: String,
+    words: usize,
+    party: Option<&'a str>,
+    id: &'a str,
+    text: &'a str,
+    /// XML turn outside `<rede>`: not a speech in the ground truth.
+    loose: bool,
+}
+
+/// Turn-level units: consecutive main-speaker segments (across chair remarks) form one unit,
+/// every other speaker's segment its own. Independent of whether a source keeps
+/// Zwischenfragen inside the speech (most WP 18 XML) or as separate speeches (some sessions).
+fn turn_units<'a>(s: &'a Speech, party: Option<&'a str>) -> Vec<Unit<'a>> {
+    let mut out: Vec<Unit> = Vec::new();
+    let mut in_main = false;
+    for seg in &s.segments {
+        let w: usize = seg.paragraphs.iter().map(|p| n_words(p)).sum();
+        let text = seg.paragraphs.first().map(String::as_str).unwrap_or("");
+        match &seg.speaker {
+            xmlparse::SegmentSpeaker::Main => {
+                if in_main {
+                    out.last_mut().unwrap().words += w;
+                } else {
+                    out.push(Unit {
+                        key: name_key(s.speaker.nachname.as_deref()),
+                        words: w,
+                        party,
+                        id: &s.rede_id,
+                        text,
+                        loose: false,
+                    });
+                    in_main = true;
+                }
+            }
+            xmlparse::SegmentSpeaker::Chair(_) => {}
+            xmlparse::SegmentSpeaker::Other(o) => {
+                out.push(Unit {
+                    key: name_key(o.nachname.as_deref()),
+                    words: w,
+                    party: o.fraktion.as_deref(),
+                    id: &s.rede_id,
+                    text,
+                    loose: false,
+                });
+                in_main = false;
+            }
+        }
+    }
+    out
+}
+
+#[derive(Default, Clone)]
+struct Score {
+    n_xml: usize,
+    n_txt: usize,
+    matched: usize,
+    /// Text units aligned to loose XML turns (excluded).
+    skipped: usize,
+    ratios: Vec<f64>,
+    words_xml: usize,
+    words_txt: usize,
+    party_eq: usize,
+    party_n: usize,
+    party_missing: usize,
+    /// All words of compared units (matched or not).
+    all_words_xml: usize,
+    all_words_txt: usize,
+}
+
+impl Score {
+    fn add(&mut self, o: &Score) {
+        self.n_xml += o.n_xml;
+        self.n_txt += o.n_txt;
+        self.matched += o.matched;
+        self.skipped += o.skipped;
+        self.ratios.extend_from_slice(&o.ratios);
+        self.words_xml += o.words_xml;
+        self.words_txt += o.words_txt;
+        self.party_eq += o.party_eq;
+        self.party_n += o.party_n;
+        self.party_missing += o.party_missing;
+        self.all_words_xml += o.all_words_xml;
+        self.all_words_txt += o.all_words_txt;
+    }
+    /// The XML lacks a substantial part of the debate (missing speeches, not segmentation).
+    fn xml_incomplete(&self) -> bool {
+        (self.all_words_xml as f64) < 0.85 * self.all_words_txt as f64
+    }
+    fn recall(&self) -> f64 {
+        self.matched as f64 / self.n_xml.max(1) as f64
+    }
+    fn precision(&self) -> f64 {
+        self.matched as f64 / self.n_txt.max(1) as f64
+    }
+}
+
+fn score(x: &[Unit], t: &[Unit], examples: Option<&mut Vec<String>>) -> Score {
+    let xk: Vec<String> = x.iter().map(|u| u.key.clone()).collect();
+    let tk: Vec<String> = t.iter().map(|u| u.key.clone()).collect();
+    let all = align(&xk, &tk);
+    let mut s = Score::default();
+    s.skipped = all.iter().filter(|p| x[p.0].loose).count();
+    s.n_xml = x.iter().filter(|u| !u.loose).count();
+    s.n_txt = t.len() - s.skipped;
+    s.all_words_xml = x.iter().map(|u| u.words).sum();
+    let loose_t: std::collections::HashSet<usize> = all.iter().filter(|p| x[p.0].loose).map(|p| p.1).collect();
+    s.all_words_txt = t.iter().enumerate().filter(|(j, _)| !loose_t.contains(j)).map(|(_, u)| u.words).sum();
+    let mut ex = Vec::new();
+    for &(i, j) in all.iter().filter(|p| !x[p.0].loose) {
+        s.matched += 1;
+        let (wx, wt) = (x[i].words, t[j].words);
+        s.words_xml += wx;
+        s.words_txt += wt;
+        if wx >= 20 {
+            let r = wt as f64 / wx as f64;
+            s.ratios.push(r);
+            if !(0.9..=1.1).contains(&r) {
+                ex.push(format!("  ratio {r:.2} {} ({wx} xml / {wt} txt words) xml={} txt={}", tk[j], x[i].id, t[j].id));
+            }
+        }
+        let xp = x[i].party.and_then(|f| crate::comments::canonical_party(&f.replace("BÜNDNIS90", "BÜNDNIS 90")));
+        if let Some(p) = xp {
+            s.party_n += 1;
+            match t[j].party {
+                Some(q) if q == p => s.party_eq += 1,
+                None => s.party_missing += 1,
+                Some(q) => ex.push(format!("  party {} xml={p} txt={q} txt={}", tk[j], t[j].id)),
+            }
+        }
+    }
+    if let Some(out) = examples {
+        let mx: std::collections::HashSet<usize> = all.iter().map(|p| p.0).collect();
+        let mt: std::collections::HashSet<usize> = all.iter().map(|p| p.1).collect();
+        for (i, u) in x.iter().enumerate().filter(|(i, u)| !mx.contains(i) && !u.loose) {
+            let prev = (0..i).rev().find(|k| mx.contains(k)).map(|k| xk[k].as_str()).unwrap_or("-");
+            ex.push(format!("  missed {} [{}] {} words, after {prev}: {:.80}", u.key, u.id, u.words, u.text));
+        }
+        for (j, u) in t.iter().enumerate().filter(|(j, _)| !mt.contains(j)) {
+            let prev = (0..j).rev().find(|k| mt.contains(k)).map(|k| tk[k].as_str()).unwrap_or("-");
+            ex.push(format!("  extra  {} [{}] {} words, after {prev}: {:.80}", u.key, u.id, u.words, u.text));
+        }
+        out.extend(ex);
+    }
+    s
+}
+
+#[derive(Default)]
+struct SessionResult {
+    session: u32,
+    speech: Score,
+    turn: Score,
+    annex: Score,
+    examples: Vec<String>,
+}
+
+fn compare(session: u32, xml: &[Speech], entries: &[XEntry], txt: &[Speech], verbose: bool) -> SessionResult {
+    let mut r = SessionResult { session, ..Default::default() };
+    // XML speeches in id order (= chronological; a few files misplace a speech), loose turns
+    // stay at their document position. Fall back to plain speeches if the scan disagrees.
+    let mut sorted: Vec<&Speech> = xml.iter().collect();
+    sorted.sort_by(|a, b| (a.in_anlage, a.rede_id.len(), &a.rede_id).cmp(&(b.in_anlage, b.rede_id.len(), &b.rede_id)));
+    let fallback: Vec<XEntry>;
+    let entries = if entries.iter().filter(|e| **e == XEntry::Rede).count() == xml.len() {
+        entries
+    } else {
+        fallback = vec![XEntry::Rede; xml.len()];
+        &fallback
+    };
+    let mut xs: Vec<Option<&Speech>> = Vec::new(); // None = loose turn
+    let mut loose_keys = Vec::new();
+    let mut k = 0;
+    for e in entries {
+        match e {
+            XEntry::Rede => {
+                xs.push(Some(sorted[k]));
+                k += 1;
+            }
+            XEntry::Loose(key) => {
+                xs.push(None);
+                loose_keys.push(key.clone());
+            }
+        }
+    }
+    let loose_unit = |key: &str| Unit { key: key.to_string(), words: 0, party: None, id: "", text: "", loose: true };
+    let txt_plenary: Vec<&Speech> = txt.iter().filter(|s| !s.in_anlage).collect();
+    let mut ex = Vec::new();
+
+    // Speech level.
+    let mut li = 0;
+    let mut x_units = Vec::new();
+    for s in &xs {
+        match s {
+            Some(s) if !s.in_anlage && !is_chair_speech(s) => x_units.push(Unit {
+                key: name_key(s.speaker.nachname.as_deref()),
+                words: n_words(&s.main_text()),
+                party: s.speaker.fraktion.as_deref(),
+                id: &s.rede_id,
+                text: s.segments.first().and_then(|g| g.paragraphs.first()).map(String::as_str).unwrap_or(""),
+                loose: false,
+            }),
+            Some(_) => {}
+            None => {
+                x_units.push(loose_unit(&loose_keys[li]));
+                li += 1;
+            }
+        }
+    }
+    let t_units: Vec<Unit> = txt_plenary
+        .iter()
+        .map(|s| Unit {
+            key: name_key(s.speaker.nachname.as_deref()),
+            words: n_words(&s.main_text()),
+            party: s.speaker.fraktion.as_deref(),
+            id: &s.rede_id,
+            text: s.segments.first().and_then(|g| g.paragraphs.first()).map(String::as_str).unwrap_or(""),
+            loose: false,
+        })
+        .collect();
+    r.speech = score(&x_units, &t_units, verbose.then_some(&mut ex));
+    if verbose {
+        r.examples.push("  [speech level]".into());
+        r.examples.append(&mut ex);
+    }
+
+    // Turn level.
+    let mut li = 0;
+    let mut x_turns = Vec::new();
+    for s in &xs {
+        match s {
+            Some(s) if !s.in_anlage && !is_chair_speech(s) => {
+                x_turns.extend(turn_units(s, s.speaker.fraktion.as_deref()));
+            }
+            Some(_) => {}
+            None => {
+                x_turns.push(loose_unit(&loose_keys[li]));
+                li += 1;
+            }
+        }
+    }
+    let t_turns: Vec<Unit> =
+        txt_plenary.iter().flat_map(|s| turn_units(s, s.speaker.fraktion.as_deref())).collect();
+    r.turn = score(&x_turns, &t_turns, None);
+
+    // Annex speeches.
+    let xa: Vec<Unit> = sorted
+        .iter()
+        .filter(|s| s.in_anlage)
+        .map(|s| Unit {
+            key: name_key(s.speaker.nachname.as_deref()),
+            words: n_words(&s.main_text()),
+            party: s.speaker.fraktion.as_deref(),
+            id: &s.rede_id,
+            text: "",
+            loose: false,
+        })
+        .collect();
+    let ta: Vec<Unit> = txt
+        .iter()
+        .filter(|s| s.in_anlage)
+        .map(|s| Unit {
+            key: name_key(s.speaker.nachname.as_deref()),
+            words: n_words(&s.main_text()),
+            party: s.speaker.fraktion.as_deref(),
+            id: &s.rede_id,
+            text: s.segments.first().and_then(|g| g.paragraphs.first()).map(String::as_str).unwrap_or(""),
+            loose: false,
+        })
+        .collect();
+    r.annex = score(&xa, &ta, verbose.then_some(&mut ex));
+    if verbose && !ex.is_empty() {
+        r.examples.push("  [annex]".into());
+        r.examples.append(&mut ex);
+    }
+    r
+}
+
+fn speech_line(s: &Speech) -> String {
+    let segs: Vec<String> = s
+        .segments
+        .iter()
+        .map(|g| match &g.speaker {
+            xmlparse::SegmentSpeaker::Main => {
+                format!("M{}", g.paragraphs.iter().map(|p| n_words(p)).sum::<usize>())
+            }
+            xmlparse::SegmentSpeaker::Chair(_) => "C".to_string(),
+            xmlparse::SegmentSpeaker::Other(o) => format!("O:{}", o.nachname.as_deref().unwrap_or("?")),
+        })
+        .collect();
+    format!(
+        "{} {}{} [{}] {:?} {}",
+        s.rede_id,
+        if s.in_anlage { "A " } else { "" },
+        s.speaker.nachname.as_deref().unwrap_or("?"),
+        s.speaker.fraktion.as_deref().or(s.speaker.rolle_lang.as_deref()).unwrap_or(""),
+        s.top_id.as_deref().unwrap_or("-"),
+        segs.join(" ")
+    )
+}
+
+fn dump(xml: &[Speech], txt: &[Speech]) {
+    let n = xml.len().max(txt.len());
+    for i in 0..n {
+        println!(
+            "{:<70} | {}",
+            xml.get(i).map(speech_line).unwrap_or_default().chars().take(70).collect::<String>(),
+            txt.get(i).map(speech_line).unwrap_or_default()
+        );
+    }
+}
+
+fn quantile(v: &[f64], q: f64) -> f64 {
+    if v.is_empty() {
+        return f64::NAN;
+    }
+    let pos = q * (v.len() - 1) as f64;
+    let (lo, hi) = (pos.floor() as usize, pos.ceil() as usize);
+    v[lo] + (v[hi] - v[lo]) * (pos - lo as f64)
+}
+
+pub struct ValidateOptions {
+    pub sessions: Option<Vec<u32>>,
+    pub verbose: bool,
+    /// Print the segmented speeches of both sources side by side (debugging).
+    pub dump: bool,
+    /// Print the full text of these speech ids (XML `ID…` or text `T…`).
+    pub show: Vec<String>,
+    pub worst: usize,
+}
+
+fn print_score(label: &str, s: &Score, sessions: &[(u32, Score)]) {
+    println!(
+        "{label}: xml {}, text {}, matched {} → recall {:.4}, precision {:.4}",
+        s.n_xml,
+        s.n_txt,
+        s.matched,
+        s.recall(),
+        s.precision()
+    );
+    let sessions: Vec<&(u32, Score)> = sessions.iter().filter(|s| s.1.n_xml > 0).collect();
+    let min_rec = sessions.iter().min_by(|a, b| a.1.recall().total_cmp(&b.1.recall()));
+    let min_prec = sessions.iter().min_by(|a, b| a.1.precision().total_cmp(&b.1.precision()));
+    if let (Some(a), Some(b)) = (min_rec, min_prec) {
+        println!(
+            "  per-session minimum: recall {:.3} (session {}), precision {:.3} (session {})",
+            a.1.recall(),
+            a.0,
+            b.1.precision(),
+            b.0
+        );
+    }
+    let mut ratios = s.ratios.clone();
+    ratios.sort_by(f64::total_cmp);
+    println!(
+        "  word ratio text/xml of matched (≥20 xml words, n={}): median {:.4}, q10 {:.4}, q90 {:.4}; total {:.4}",
+        ratios.len(),
+        quantile(&ratios, 0.5),
+        quantile(&ratios, 0.1),
+        quantile(&ratios, 0.9),
+        s.words_txt as f64 / s.words_xml.max(1) as f64
+    );
+    println!(
+        "  party agreement on matched units with XML Fraktion: {}/{} = {:.4}; {:.4} where the text head has a party ({} government/Bundesrat heads without one)",
+        s.party_eq,
+        s.party_n,
+        s.party_eq as f64 / s.party_n.max(1) as f64,
+        s.party_eq as f64 / (s.party_n - s.party_missing).max(1) as f64,
+        s.party_missing
+    );
+}
+
+/// `validate-text`: parse the text archive of a WP that also has XML and compare per session.
+pub fn validate(data_dir: &Path, wp: u16, o: &ValidateOptions) -> Result<()> {
+    let path = archive_path(data_dir, wp);
+    let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+    let t0 = Instant::now();
+    let docs = read_archive(&bytes)?;
+    let docs: Vec<_> = docs
+        .into_iter()
+        .filter(|(name, _)| {
+            o.sessions.as_ref().is_none_or(|ss| {
+                let n = name.trim_end_matches(".xml").get(2..).and_then(|n| n.parse::<u32>().ok());
+                n.is_some_and(|n| ss.contains(&n))
+            })
+        })
+        .collect();
+    if docs.is_empty() {
+        bail!("no session documents in {}", path.display());
+    }
+    let results: Vec<Result<(Vec<SessionResult>, TextStats)>> = docs
+        .par_iter()
+        .map(|(name, d)| {
+            let (ps, st) =
+                oldtext::parse_text_protocol_stats(wp, &d.text, &d.nr, &d.date).with_context(|| name.clone())?;
+            let mut out = Vec::new();
+            for p in ps {
+                let xp = data_dir.join(crate::fetch::xml_rel_path(wp, p.session));
+                let xb = std::fs::read(&xp).with_context(|| format!("reading {}", xp.display()))?;
+                let x = xmlparse::parse(&xb).with_context(|| xp.display().to_string())?;
+                if x.session != p.session {
+                    bail!("{} holds session {} instead of {}", xp.display(), x.session, p.session);
+                }
+                if o.dump {
+                    dump(&x.speeches, &p.speeches);
+                }
+                for s in x.speeches.iter().chain(&p.speeches).filter(|s| o.show.contains(&s.rede_id)) {
+                    println!("== {}\n{}\n-- comments: {:?}\n", speech_line(s), s.main_text(), s.comments);
+                }
+                out.push(compare(p.session, &x.speeches, &xml_entries(&xb), &p.speeches, o.verbose));
+            }
+            Ok((out, st))
+        })
+        .collect();
+    let elapsed = t0.elapsed();
+    let mut rs = Vec::new();
+    let mut stats = TextStats::default();
+    for r in results {
+        match r {
+            Ok((r, st)) => {
+                stats.merge(&st);
+                rs.extend(r);
+            }
+            Err(e) => eprintln!("skipped: {e:#}"),
+        }
+    }
+    rs.sort_by_key(|r| r.session);
+    if o.verbose {
+        for r in &rs {
+            println!(
+                "session {} (speech recall {:.3}, precision {:.3})",
+                r.session,
+                r.speech.recall(),
+                r.speech.precision()
+            );
+            for e in &r.examples {
+                println!("{e}");
+            }
+        }
+        println!();
+    }
+    let (mut sp, mut tu, mut an) = (Score::default(), Score::default(), Score::default());
+    for r in &rs {
+        sp.add(&r.speech);
+        tu.add(&r.turn);
+        an.add(&r.annex);
+    }
+    println!("WP {wp}: {} sessions parsed and compared in {:.2}s", rs.len(), elapsed.as_secs_f64());
+    let per = |f: fn(&SessionResult) -> &Score| rs.iter().map(|r| (r.session, f(r).clone())).collect::<Vec<_>>();
+    print_score("speeches (non-chair, plenary)", &sp, &per(|r| &r.speech));
+    print_score("turns (speaker runs; Zwischenfrage convention-neutral)", &tu, &per(|r| &r.turn));
+    print_score("annex speeches (zu Protokoll)", &an, &per(|r| &r.annex));
+    let incomplete: Vec<u32> = rs.iter().filter(|r| r.speech.xml_incomplete()).map(|r| r.session).collect();
+    let (mut sp2, mut tu2) = (Score::default(), Score::default());
+    for r in rs.iter().filter(|r| !r.speech.xml_incomplete()) {
+        sp2.add(&r.speech);
+        tu2.add(&r.turn);
+    }
+    println!(
+        "sessions whose XML has < 85% of the text's words (speeches missing in the XML): {} {:?}",
+        incomplete.len(),
+        incomplete
+    );
+    println!(
+        "  without them: speeches recall {:.4}, precision {:.4}; turns recall {:.4}, precision {:.4}",
+        sp2.recall(),
+        sp2.precision(),
+        tu2.recall(),
+        tu2.precision()
+    );
+    println!(
+        "not compared: {} text speeches aligned to XML turns outside <rede> (unstructured Fragestunden/Befragungen)",
+        sp.skipped
+    );
+    if !stats.unknown_parties.is_empty() {
+        println!("unknown party labels in heads: {:?}", stats.unknown_parties);
+    }
+    println!("missing Schluss marker: {} sessions", stats.missing_schluss);
+    let mut worst: Vec<&SessionResult> = rs.iter().collect();
+    let f1 = |s: &Score| s.recall() + s.precision();
+    worst.sort_by(|a, b| f1(&a.speech).total_cmp(&f1(&b.speech)));
+    println!("worst sessions by speech recall+precision (speech r/p, turn r/p, xml/text speeches):");
+    for r in worst.iter().take(o.worst) {
+        println!(
+            "  {}: {:.3}/{:.3}  {:.3}/{:.3}  ({}/{})",
+            r.session,
+            r.speech.recall(),
+            r.speech.precision(),
+            r.turn.recall(),
+            r.turn.precision(),
+            r.speech.n_xml,
+            r.speech.n_txt
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lcs_alignment() {
+        let a: Vec<String> = ["a", "b", "c", "d"].iter().map(|s| s.to_string()).collect();
+        let b: Vec<String> = ["a", "c", "x", "d"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(align(&a, &b), vec![(0, 0), (2, 1), (3, 3)]);
+        assert!(align(&a, &[]).is_empty());
+    }
+
+    #[test]
+    fn name_keys() {
+        assert_eq!(name_key(Some("Evers-Meyer")), "eversmeyer");
+        assert_eq!(name_key(Some("de Maizière")), "maiziere");
+        assert_eq!(name_key(Some("Dağdelen")), name_key(Some("Dagdelen")));
+        assert_eq!(name_key(None), "");
+    }
+
+    #[test]
+    fn quantiles() {
+        let v = [1.0, 2.0, 3.0, 4.0, 5.0];
+        assert_eq!(quantile(&v, 0.5), 3.0);
+        assert_eq!(quantile(&v, 0.0), 1.0);
+        assert!((quantile(&v, 0.1) - 1.4).abs() < 1e-9);
+    }
+
+    #[test]
+    fn loose_xml_turns() {
+        let xml = br#"<dbtplenarprotokoll><vorspann><p klasse="redner"><redner><name><nachname>V</nachname></name></redner></p></vorspann>
+<sitzungsverlauf><tagesordnungspunkt><p klasse="redner"><redner><name><nachname>de Maiziere</nachname></name></redner>x</p>
+<rede id="1"><p klasse="redner"><redner><name><nachname>A</nachname></name></redner></p></rede></tagesordnungspunkt></sitzungsverlauf></dbtplenarprotokoll>"#;
+        assert_eq!(xml_entries(xml), vec![XEntry::Loose("maiziere".into()), XEntry::Rede]);
+    }
+}
