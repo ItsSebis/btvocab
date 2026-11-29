@@ -11,6 +11,7 @@ mod report;
 mod stats;
 mod text;
 mod words;
+mod xmlparse;
 mod zenodo;
 
 use std::path::PathBuf;

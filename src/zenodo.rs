@@ -198,9 +198,9 @@ pub fn import(conn: &mut Connection, file: &Path, opts: &ImportOptions) -> Resul
         let mut rdr = csv::ReaderBuilder::new().has_headers(true).from_reader(r);
         let c = Cols::from_header(rdr.headers()?)?;
         let mut ins_speech = tx.prepare(
-            "INSERT INTO speech (id, source, wahlperiode, session, date, speaker_id, speaker_name,
+            "INSERT INTO speech (id, rede_id, source, wahlperiode, session, date, speaker_id, speaker_name,
                 fraktion, party, role, role_kind, chair_suspect, text, n_tokens_src)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?10, ?11, ?12, ?13)",
+             VALUES ('zen:' || ?1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?10, ?11, ?12, ?13)",
         )?;
         let mut ins_comment =
             tx.prepare("INSERT INTO comment (speech_id, seq, text) VALUES (?1, ?2, ?3)")?;
@@ -247,7 +247,7 @@ pub fn import(conn: &mut Connection, file: &Path, opts: &ImportOptions) -> Resul
                 .filter_map(opt)
                 .enumerate()
             {
-                ins_comment.execute(params![id, seq as i64, k])?;
+                ins_comment.execute(params![format!("zen:{id}"), seq as i64, k])?;
                 stats.comments += 1;
             }
             for (seq, q) in opt(&rec[c.rede_zitate])
@@ -256,7 +256,7 @@ pub fn import(conn: &mut Connection, file: &Path, opts: &ImportOptions) -> Resul
                 .filter_map(opt)
                 .enumerate()
             {
-                ins_quote.execute(params![id, seq as i64, q])?;
+                ins_quote.execute(params![format!("zen:{id}"), seq as i64, q])?;
                 stats.quotes += 1;
             }
             stats.imported += 1;
@@ -280,7 +280,7 @@ const SPEAKER_PARTIES_CSV: &str = include_str!("../config/speaker_parties.csv");
 /// Speakers without a Fraktion (government members, Bundesrat, chair) get, in order:
 /// the curated mapping, the Fraktion they most often speak for in the same WP, in any WP,
 /// else a placeholder group by role kind.
-fn infer_parties(conn: &Connection) -> Result<()> {
+pub fn infer_parties(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "CREATE TEMP TABLE IF NOT EXISTS speaker_party (speaker_id TEXT PRIMARY KEY, party TEXT NOT NULL);
          DELETE FROM speaker_party;",

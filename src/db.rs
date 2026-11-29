@@ -13,8 +13,9 @@ pub fn db_path(data_dir: &Path) -> PathBuf {
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS speech (
-    id            TEXT PRIMARY KEY,      -- rede_id, e.g. ID2010010000 (same as official XML)
-    source        TEXT NOT NULL,         -- e.g. 'zenodo-2026-01-17'
+    id            TEXT PRIMARY KEY,      -- '<source prefix>:<rede_id>', e.g. 'zen:ID2010010000', 'xml:ID2010010000'
+    rede_id       TEXT NOT NULL,         -- official speech id (same across sources)
+    source        TEXT NOT NULL,         -- 'zenodo-<version>' | 'bt-xml'
     wahlperiode   INTEGER NOT NULL,
     session       INTEGER NOT NULL,
     date          TEXT NOT NULL,         -- ISO yyyy-mm-dd
@@ -26,10 +27,31 @@ CREATE TABLE IF NOT EXISTS speech (
     role          TEXT,                  -- rolle_lang (NULL for ordinary MPs)
     role_kind     TEXT,                  -- 'regierung' | 'bundesrat' | 'other' | NULL
     chair_suspect INTEGER NOT NULL DEFAULT 0, -- text probably contains chair (Präsidium) remarks
+    top_id        TEXT,                  -- Tagesordnungspunkt id (XML only), e.g. 'Tagesordnungspunkt 5'
+    top_title     TEXT,                  -- agenda item title text (XML only)
     text          TEXT NOT NULL,
     n_tokens_src  INTEGER
 );
 CREATE INDEX IF NOT EXISTS speech_wp ON speech(wahlperiode);
+CREATE INDEX IF NOT EXISTS speech_rede ON speech(rede_id, source);
+
+-- One row per plenary protocol known from DIP / downloaded.
+CREATE TABLE IF NOT EXISTS protocol (
+    wahlperiode   INTEGER NOT NULL,
+    session       INTEGER NOT NULL,
+    dip_id        TEXT,
+    date          TEXT,
+    dip_updated   TEXT,                  -- DIP 'aktualisiert' at discovery
+    pdf_url       TEXT,
+    xml_url       TEXT,
+    xml_path      TEXT,                  -- relative to data dir
+    xml_sha256    TEXT,
+    fetched_at    TEXT,                  -- when the XML was downloaded
+    fetched_updated TEXT,                -- dip_updated value at download time
+    parsed_sha256 TEXT,                  -- xml_sha256 at last successful parse
+    status        TEXT,                  -- 'pending' | 'ok' | 'no_xml_yet' | 'error: …'
+    PRIMARY KEY (wahlperiode, session)
+) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS speech_speaker ON speech(speaker_id, wahlperiode);
 
 CREATE TABLE IF NOT EXISTS comment (
@@ -66,6 +88,10 @@ CREATE TABLE IF NOT EXISTS metrics (
 ) WITHOUT ROWID;
 "#;
 
+/// Bump on incompatible schema changes. The DB is a rebuildable cache: an older schema is
+/// dropped and recreated (re-run `import-zenodo` / `parse`; downloaded XML files are kept).
+pub const SCHEMA_VERSION: i64 = 2;
+
 pub fn open(path: &Path) -> Result<Connection> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -74,6 +100,25 @@ pub fn open(path: &Path) -> Result<Connection> {
     conn.execute_batch(
         "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;",
     )?;
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    let has_tables: bool = conn.query_row(
+        "SELECT COUNT(*) > 0 FROM sqlite_master WHERE type = 'table'",
+        [],
+        |r| r.get(0),
+    )?;
+    if has_tables && version != SCHEMA_VERSION {
+        eprintln!(
+            "database schema v{version} is outdated (current v{SCHEMA_VERSION}): rebuilding {} — re-run import-zenodo / parse",
+            path.display()
+        );
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             DROP TABLE IF EXISTS metrics; DROP TABLE IF EXISTS comment; DROP TABLE IF EXISTS quote;
+             DROP TABLE IF EXISTS speech; DROP TABLE IF EXISTS protocol;
+             PRAGMA foreign_keys = ON;",
+        )?;
+    }
     conn.execute_batch(SCHEMA)?;
+    conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
     Ok(conn)
 }

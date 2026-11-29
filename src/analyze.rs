@@ -169,6 +169,8 @@ pub fn population_where(o: &SummaryOptions) -> String {
     };
     format!(
         "m.version = {METRICS_VERSION} AND s.chair_suspect = 0
+           AND (s.source = 'bt-xml' OR NOT EXISTS (
+                SELECT 1 FROM speech x WHERE x.rede_id = s.rede_id AND x.source = 'bt-xml'))
            AND m.n_tokens >= {} AND s.party IS NOT NULL AND s.party NOT IN ({non_party})
            {gov_filter} {wp_filter}",
         o.min_tokens
