@@ -88,7 +88,8 @@ th { color: var(--ink-2); font-weight: 600; }
 "#;
 
 /// Horizontal dot plot with CI whiskers; one row per party, sorted by estimate.
-fn dot_plot(groups: &[&GroupSummary], metric: usize, title: &str) -> String {
+/// `domain` = (lo, hi) shared across Wahlperioden so the charts are comparable over time.
+fn dot_plot(groups: &[&GroupSummary], metric: usize, title: &str, domain: (f64, f64)) -> String {
     let (_, _, dec) = SUMMARY_METRICS[metric];
     let mut rows: Vec<(&str, f64, f64, f64, usize)> = groups
         .iter()
@@ -102,8 +103,7 @@ fn dot_plot(groups: &[&GroupSummary], metric: usize, title: &str) -> String {
     if rows.is_empty() {
         return String::new();
     }
-    let lo = rows.iter().map(|r| r.2).fold(f64::INFINITY, f64::min);
-    let hi = rows.iter().map(|r| r.3).fold(f64::NEG_INFINITY, f64::max);
+    let (lo, hi) = domain;
     let span = (hi - lo).max(1e-9);
     // Nice tick step.
     let raw = span / 4.0;
@@ -132,7 +132,7 @@ fn dot_plot(groups: &[&GroupSummary], metric: usize, title: &str) -> String {
             h - 22.0,
             h - 6.0,
             t,
-            prec = if step < 1.0 { dec.max(1) } else { 0 }
+            prec = if step.fract().abs() > 1e-9 { dec.max(1) } else { 0 }
         );
         t += step;
     }
@@ -145,9 +145,9 @@ fn dot_plot(groups: &[&GroupSummary], metric: usize, title: &str) -> String {
             left - 10.0,
             y + 4.0,
             esc(short(party)),
-            sx(*l),
-            sx(*u),
-            sx(*est),
+            sx(l.max(x0)),
+            sx(u.min(x1)),
+            sx(est.clamp(x0, x1)),
             party = esc(party),
             d = dec
         );
@@ -282,7 +282,20 @@ pub fn render(path: &Path, inp: &ReportInput) -> Result<()> {
         if inp.opts.exclude_government { ", MPs only" } else { ", incl. government speeches" },
         min_spk
     );
-    let _ = write!(h, r#"<p class="muted">{}</p>"#, esc(&pop));
+    let _ = write!(h, r#"<p class="muted">{} All Wahlperioden share one axis per metric; intervals of very small groups may be clipped at the edge (hover for exact values).</p>"#, esc(&pop));
+    // Shared x-domain per metric across all shown WPs (groups with ≥ 20 speakers set the
+    // range so one tiny group's huge CI doesn't squash everything; wider CIs are clipped).
+    let domain = |m: usize| {
+        let cis: Vec<_> = inp
+            .groups
+            .iter()
+            .filter(|g| g.speakers >= min_spk.max(20))
+            .filter_map(|g| g.metrics[m].as_ref())
+            .collect();
+        let lo = cis.iter().map(|c| c.lo).fold(f64::INFINITY, f64::min);
+        let hi = cis.iter().map(|c| c.hi).fold(f64::NEG_INFINITY, f64::max);
+        (lo, hi)
+    };
     for &wp in &wps {
         let gs: Vec<&GroupSummary> = inp
             .groups
@@ -294,7 +307,7 @@ pub fn render(path: &Path, inp: &ReportInput) -> Result<()> {
             let _ = write!(
                 h,
                 r#"<div class="card"><div class="muted">{title} — WP {wp}</div>{}</div>"#,
-                dot_plot(&gs, m, &format!("{title}, WP {wp}"))
+                dot_plot(&gs, m, &format!("{title}, WP {wp}"), domain(m))
             );
         }
         h.push_str("</div>");

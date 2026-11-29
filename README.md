@@ -2,30 +2,45 @@
 
 A thin, lightweight Rust CLI that imports German Bundestag plenary speeches and compares parties (Fraktionen) on **vocabulary quantity and quality**: lexical diversity, readability, distinctive words, an applause/heckle interaction matrix from the transcript comments, and (planned) rarity and rhetorical markers.
 
-> **Status:** Phase 0 prototype working: `import-zenodo`, `analyze`, `words`, `interactions` and `report` implemented; `fetch` and `parse` (official XML, Phase 1) still stubs. See [PLAN.md](PLAN.md) for the research notes and [PROGRESS.md](PROGRESS.md) for the log.
+> **Status:** All commands implemented. Primary source: official Bundestag XML for WP 18–21 (2013–today, `fetch` + `parse`), validated against the Zenodo CPP-BT corpus. Historical WPs 1–17 (1949–2013) are planned: see [docs/historical.md](docs/historical.md). See [PLAN.md](PLAN.md) for the research notes and [PROGRESS.md](PROGRESS.md) for the log.
 
 This is a descriptive-linguistics tool. A "vocabulary quality" score describes a *text*, not the intelligence of a person or the merit of a party's politics (see [Caveats](#caveats)).
 
 ## Quick start
 
 ```sh
+cargo build --release
+./target/release/btvocab fetch                   # DIP discovery + official XML, WP 19–21 (default); incremental
+./target/release/btvocab fetch --wahlperiode 18  # WP 18 too (structured XML exists from WP 18)
+./target/release/btvocab parse                   # XML → speeches/comments in data/btvocab.sqlite; incremental
+./target/release/btvocab analyze --wahlperiode 18-21
+./target/release/btvocab analyze --wahlperiode 18-21 --exclude-government
+./target/release/btvocab words
+./target/release/btvocab interactions
+./target/release/btvocab report --wahlperiode 18-21   # → data/report.html
+```
+
+`fetch` needs no setup: it uses the public DIP API key, read from the official OpenAPI spec and
+refreshed automatically when the API rejects a cached key (override with `DIP_API_KEY`).
+Re-running `fetch` + `parse` only downloads/parses protocols that changed. The newest session
+usually has a PDF before its XML; it is retried on the next run.
+
+Optional cross-check / fallback source — the Zenodo CPP-BT snapshot (WP 18–21 up to 2026-01-15):
+
+```sh
 mkdir -p data/zenodo
 curl -L -o data/zenodo/CPP-BT_2026-01-17_DE_CSV_Reden_Gesamt.zip \
   "https://zenodo.org/api/records/18177196/files/CPP-BT_2026-01-17_DE_CSV_Reden_Gesamt.zip/content"
-cargo build --release
 ./target/release/btvocab import-zenodo data/zenodo/CPP-BT_2026-01-17_DE_CSV_Reden_Gesamt.zip
-./target/release/btvocab analyze
-./target/release/btvocab analyze --exclude-government
-./target/release/btvocab words
-./target/release/btvocab interactions
-./target/release/btvocab report   # → data/report.html
 ```
 
-The zip is about 118 MB. Both `analyze` runs write `data/summary.csv` by default; pass `--out` to keep both.
+When both sources contain a speech (same `rede_id`), the analysis uses the XML version.
+
+Both `analyze` runs write `data/summary.csv` by default; pass `--out` to keep both.
 
 Outputs (all under `data/`, which is gitignored):
 
-- `data/btvocab.sqlite`: imported speeches, comments, quotes and per-speech metrics.
+- `data/raw/xml/WW/WWNNN.xml`: downloaded protocols; `data/btvocab.sqlite`: protocols, speeches, comments, quotes and per-speech metrics (a rebuildable cache).
 - `data/summary.csv`: per Wahlperiode × party summary with speaker-bootstrap CIs.
 - `data/distinctive_words.csv`: top distinctive words per party and direction.
 - `data/interactions.csv`: interjection events per (WP, kind, reacting party, speaker's party).
@@ -37,11 +52,13 @@ Global option: `--data-dir <DIR>` (default `data`).
 
 | Command | Purpose | Main options (defaults) |
 |---|---|---|
+| `fetch` | DIP discovery + XML download (incremental); `--archive` downloads whole-WP text archives (ppNN.zip) for WP 1–18 | `--wahlperiode` (19-21), `--force`, `--jobs` (4), `--archive` |
+| `parse` | Official XML → speeches (main speaker only; chair/Zwischenfragen split off), comments, quotes, agenda item | `--force` |
 | `import-zenodo <FILE>` | Import the Zenodo `Reden_Gesamt` CSV (zipped or plain) | `--min-wahlperiode` (18) |
-| `analyze` | Per-speech metrics into SQLite; party summary CSV | `--wahlperiode` (20,21), `--out`, `--min-tokens` (50), `--exclude-government`, `--min-speakers` (5), `--bootstrap` (1000) |
-| `words` | Distinctive words per party (log-odds vs. other parties) | `--wahlperiode` (20,21), `--out`, `--top` (100), `--show` (20), `--min-count` (50), `--prior-scale` (10000), `--min-tokens` (50), `--exclude-government` |
-| `interactions` | Party × party applause / heckle / laughter matrices (per 100 speeches of the speaker's party) | `--wahlperiode` (20,21), `--out`, `--show` (applause,heckle), `--min-speeches` (100) |
-| `report` | Self-contained HTML report (dot plots with CIs, summary table, distinctive words, heatmaps) | `--out`, `--wahlperiode` (20,21), `--exclude-government` |
+| `analyze` | Per-speech metrics into SQLite; party summary CSV | `--wahlperiode` (20-21), `--out`, `--min-tokens` (50), `--exclude-government`, `--min-speakers` (5), `--bootstrap` (1000) |
+| `words` | Distinctive words per party (log-odds vs. other parties) | `--wahlperiode` (20-21), `--out`, `--top` (100), `--show` (20), `--min-count` (50), `--prior-scale` (10000), `--min-tokens` (50), `--exclude-government` |
+| `interactions` | Party × party applause / heckle / laughter matrices (per 100 speeches of the speaker's party) | `--wahlperiode` (20-21), `--out`, `--show` (applause,heckle), `--min-speeches` (100) |
+| `report` | Self-contained HTML report (dot plots with CIs, summary table, distinctive words, heatmaps) | `--out`, `--wahlperiode` (20-21), `--exclude-government` |
 | `fetch`, `parse` | Stubs (Phase 1) | — |
 
 ## Methodology (current)
@@ -54,35 +71,47 @@ Global option: `--data-dir <DIR>` (default `data`).
 - **Aggregation:** speaker-level means, so each speaker weighs equally; 95% CIs from a speaker-cluster bootstrap (1000 resamples).
 - **Distinctive words:** weighted log-odds with an informative Dirichlet prior (Monroe et al. 2008; Fightin' Words). Each party is compared with the other parties of the same WP; the prior is WP-pooled counts (α₀ = 10,000); words need a combined count of at least 50.
 
-## First results (WP 20–21, Zenodo snapshot to 2026-01-15)
+## First results (WP 18–21, official XML, sessions up to 2026-11-26)
 
-MTLD and Flesch-DE, rounded to one decimal as in `data/summary.csv`. Groups with fewer than 5 speakers are omitted (WP 21 `fraktionslos` has 1 speaker). WP 21 covers 51 sessions.
+Speaker-level means with 95% speaker-bootstrap CIs (`data/summary.csv`); groups with fewer than 5 speakers omitted. All speeches ≥ 50 tokens incl. government speeches.
 
-| WP | Party | Speeches | Speakers | MTLD [95% CI] | Flesch-DE |
-|---|---|---|---|---|---|
-| 20 | AfD | 2958 | 80 | 120.0 [116.2, 123.8] | 49.1 |
-| 20 | BSW | 152 | 10 | 113.4 [104.1, 121.7] | 53.3 |
-| 20 | BÜNDNIS 90/DIE GRÜNEN | 4417 | 123 | 103.1 [100.7, 105.3] | 48.8 |
-| 20 | CDU/CSU | 5611 | 201 | 107.8 [105.8, 109.8] | 49.3 |
-| 20 | DIE LINKE | 1852 | 42 | 119.2 [114.9, 123.7] | 49.7 |
-| 20 | FDP | 3548 | 97 | 106.8 [104.3, 109.5] | 47.3 |
-| 20 | SPD | 6661 | 226 | 104.3 [102.6, 106.1] | 48.3 |
-| 20 | fraktionslos | 482 | 41 | 111.0 [103.6, 118.4] | 52.0 |
-| 21 | AfD | 1264 | 149 | 123.7 [120.3, 127.2] | 49.3 |
-| 21 | BÜNDNIS 90/DIE GRÜNEN | 877 | 85 | 104.6 [101.5, 107.5] | 50.9 |
-| 21 | CDU/CSU | 1800 | 197 | 104.5 [102.1, 106.9] | 48.7 |
-| 21 | DIE LINKE | 621 | 62 | 119.6 [114.2, 125.3] | 50.7 |
-| 21 | SPD | 1302 | 113 | 103.2 [100.2, 106.1] | 49.2 |
+| WP | Party | Speeches | Speakers | MTLD [95% CI] | Flesch-DE | Gov. share |
+|---|---|---|---|---|---|---|
+| 18 | BÜNDNIS 90/DIE GRÜNEN | 3244 | 65 | 108.1 [105.0, 111.2] | 49.0 | 0% |
+| 18 | CDU/CSU | 6631 | 325 | 109.2 [107.8, 110.7] | 45.0 | 13% |
+| 18 | DIE LINKE | 2926 | 65 | 114.7 [111.9, 117.5] | 47.2 | 0% |
+| 18 | SPD | 5234 | 203 | 109.8 [108.2, 111.4] | 45.5 | 15% |
+| 19 | AfD | 3432 | 92 | 118.4 [115.7, 121.5] | 48.1 | 0% |
+| 19 | BÜNDNIS 90/DIE GRÜNEN | 2977 | 72 | 107.1 [104.1, 110.1] | 49.6 | 0% |
+| 19 | CDU/CSU | 8082 | 266 | 105.8 [104.3, 107.6] | 47.5 | 22% |
+| 19 | DIE LINKE | 2807 | 70 | 114.5 [110.9, 118.3] | 48.3 | 0% |
+| 19 | FDP | 3208 | 87 | 110.2 [107.2, 113.1] | 48.2 | 0% |
+| 19 | SPD | 5670 | 172 | 104.7 [102.6, 106.8] | 47.8 | 21% |
+| 19 | fraktionslos | 203 | 6 | 98.7 [77.7, 116.9] | 56.4 | 0% |
+| 20 | AfD | 2992 | 80 | 119.7 [115.8, 123.8] | 49.2 | 0% |
+| 20 | BSW | 152 | 10 | 113.5 [104.3, 121.6] | 53.4 | 0% |
+| 20 | BÜNDNIS 90/DIE GRÜNEN | 4450 | 123 | 103.2 [100.9, 105.5] | 48.8 | 22% |
+| 20 | CDU/CSU | 5654 | 201 | 107.7 [105.7, 109.8] | 49.4 | 0% |
+| 20 | DIE LINKE | 1859 | 42 | 119.2 [115.0, 123.6] | 49.7 | 0% |
+| 20 | FDP | 3566 | 97 | 106.7 [104.1, 109.3] | 47.4 | 20% |
+| 20 | SPD | 6693 | 226 | 104.2 [102.6, 106.1] | 48.3 | 24% |
+| 20 | fraktionslos | 489 | 41 | 111.5 [103.9, 119.4] | 52.1 | 0% |
+| 21 | AfD | 2895 | 150 | 123.5 [120.6, 126.5] | 49.4 | 0% |
+| 21 | BÜNDNIS 90/DIE GRÜNEN | 1991 | 87 | 104.6 [101.9, 107.2] | 51.7 | 0% |
+| 21 | CDU/CSU | 4342 | 210 | 105.7 [103.5, 107.9] | 48.8 | 28% |
+| 21 | DIE LINKE | 1481 | 63 | 117.3 [112.8, 122.0] | 50.6 | 0% |
+| 21 | SPD | 2834 | 120 | 104.3 [101.5, 107.3] | 49.6 | 27% |
 
-Top 8 "over" words per party in WP 21, ranked by log-odds z-score (`data/distinctive_words.csv`, lowercased):
+Top 8 over-represented words per party in WP 21 (`data/distinctive_words.csv`, lowercased):
 
-- **AfD:** bürger, sie, cdu, grünen, deutschland, steuerzahler, alternative, euro
-- **BÜNDNIS 90/DIE GRÜNEN:** sie, menschen, grüne, klimakrise, jetzt, merz, klimaschutz, herr
-- **CDU/CSU:** wir, auch, europäischen, deswegen, müssen, uns, geehrten, wettbewerbsfähigkeit
-- **DIE LINKE:** sie, linke, menschen, endlich, doch, aufrüstung, rüstung, statt
-- **SPD:** wir, kolleginnen, dass, ich, kollegen, investieren, liebe, auch
+- **AfD:** bürger, deutschland, cdu, sie, regierung, alternative, grünen, herren
+- **BÜNDNIS 90/DIE GRÜNEN:** sie, menschen, grüne, jetzt, doch, wirklich, klimakrise, reiche
+- **CDU/CSU:** wir, auch, ich, geehrten, deswegen, europäischen, kolleginnen, uns
+- **DIE LINKE:** sie, linke, menschen, endlich, doch, konzerne, aufrüstung, statt
+- **SPD:** wir, kolleginnen, ich, dass, kollegen, auch, wichtig, liebe
+- **fraktionslos:** norden, minderheiten, moin, marschbahn, schleswig, holstein, vielen, dänemark
 
-AfD and DIE LINKE show the highest lexical diversity in both Wahlperioden, and the gap to the other parties is larger than the length effect noted under Caveats. Readability differences are small: the five parties in WP 21 lie between 48.7 and 50.9 Flesch-DE. These are descriptive observations only; government/opposition status and agenda topics confound them (see [Caveats](#caveats)).
+Descriptive observations: AfD and DIE LINKE show the highest lexical diversity in WP 19–21; in WP 18 DIE LINKE is highest while the Greens (also in opposition) are level with the governing parties, so opposition status alone does not explain the gap. Readability differences between parties are small; all parties score lower (harder) in WP 18. Government/opposition roles and agenda topics confound these comparisons (see [Caveats](#caveats)).
 
 ## Data sources
 
@@ -100,7 +129,8 @@ Single binary, no async runtime, no DB server. Crates (from `Cargo.toml`): `clap
 
 1. ~~`import-zenodo` + `analyze` (MTLD, readability) on WP 20–21 → first party comparison table.~~ Done.
 2. ~~Log-odds distinctive words + speaker-bootstrap CIs.~~ Done.
-3. Official XML parser + DIP sync, validated against Zenodo.
+3. ~~Official XML parser + DIP sync, validated against Zenodo.~~ Done: 100% `rede_id` overlap with Zenodo, 99.998% party agreement, chair-text leakage eliminated, +7,990 newer WP 21 speeches.
+6. Historical WPs 1–17 from the plain-text archives (plan: [docs/historical.md](docs/historical.md)).
 4. ~~Comments / applause matrix.~~ Done (0.4% of interjection events unclassified).
 5. ~~HTML report + methodology & caveats.~~ Done (first version).
 
@@ -116,7 +146,8 @@ Single binary, no async runtime, no DB server. Crates (from `Cargo.toml`): `clap
 
 Known data-quality issues:
 
-- **Chair-text leakage:** about 1.4% of speeches contain chair procedure text (e.g. the vote announcement after the speaker's closing words). They are flagged `chair_suspect` and excluded. Only the official XML parser (Phase 1) can fix this at the source.
+- **Chair-text leakage (Zenodo only):** about 1.4% of Zenodo speeches contain chair procedure text; they are flagged `chair_suspect` and excluded. The XML parser keeps only the main speaker's paragraphs, so XML speeches don't have this problem.
+- **Upstream XML errors** are handled: a mislabelled file (`18020.xml` contains session 21 — skipped, Zenodo used for that session), duplicated speaker blocks (\"SPDSPD\"), role text in name fields.
 - **Party mapping is per speaker, not per date:** e.g. Wissing left the FDP on 2024-11-26.
 - **MTLD is mildly length-dependent:** an inverted U, with medians of 95–110 across length bins. The party gap (AfD and DIE LINKE about 120 vs. SPD, Grüne and Union about 104) is larger than this effect.
 
