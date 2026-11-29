@@ -300,7 +300,18 @@ fn apply_name_overrides(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Fraktion memberships per MdB and WP from the MdB-Stammdaten (filled by `parse --archive`
+/// when the Stammdaten are present; empty otherwise). `seq` = order in the Stammdaten.
+pub const MDB_FRAKTION_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS mdb_fraktion (
+    id          TEXT NOT NULL,
+    wahlperiode INTEGER NOT NULL,
+    seq         INTEGER NOT NULL,
+    fraktion    TEXT NOT NULL,
+    PRIMARY KEY (id, wahlperiode, seq)
+) WITHOUT ROWID;";
+
 pub fn infer_parties(conn: &Connection) -> Result<()> {
+    conn.execute_batch(MDB_FRAKTION_SCHEMA)?;
     conn.execute_batch(
         "CREATE TEMP TABLE IF NOT EXISTS speaker_party (speaker_id TEXT PRIMARY KEY, party TEXT NOT NULL);
          DELETE FROM speaker_party;",
@@ -328,6 +339,11 @@ pub fn infer_parties(conn: &Connection) -> Result<()> {
               WHERE s2.speaker_id = speech.speaker_id AND s2.wahlperiode = speech.wahlperiode
                 AND s2.fraktion IS NOT NULL
               GROUP BY s2.fraktion ORDER BY COUNT(*) DESC LIMIT 1),
+            (SELECT mf.fraktion FROM mdb_fraktion mf
+              WHERE mf.id = speech.speaker_id AND mf.wahlperiode = speech.wahlperiode
+                AND mf.fraktion <> 'fraktionslos'
+              ORDER BY mf.seq LIMIT 1),
+
             (SELECT s2.fraktion FROM speech s2
               WHERE s2.speaker_id = speech.speaker_id AND s2.fraktion IS NOT NULL
               GROUP BY s2.fraktion ORDER BY COUNT(*) DESC LIMIT 1),

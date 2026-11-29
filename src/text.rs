@@ -156,12 +156,138 @@ impl Stemmer {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Orthography / OCR normalization for cross-era comparability (WP 1–13 text archives)
+
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::sync::LazyLock;
+
+fn tab_pairs(src: &'static str) -> HashMap<&'static str, &'static str> {
+    src.lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(a, b)| (a.trim(), b.trim()))
+        .collect()
+}
+
+/// 1996 reform ß→ss pairs (lowercase), derived from the corpus: `config/orthography_ss.txt`.
+static REFORM_SS: LazyLock<HashMap<&'static str, &'static str>> =
+    LazyLock::new(|| tab_pairs(include_str!("../config/orthography_ss.txt")));
+/// Longest-first entries (≥ 5 chars) for suffix matches on unseen compounds
+/// ("abrüstungsausschuß" → "…ausschuss").
+static REFORM_SS_SUFFIXES: LazyLock<Vec<(&'static str, &'static str)>> = LazyLock::new(|| {
+    let mut v: Vec<_> = REFORM_SS.iter().filter(|(k, _)| k.chars().count() >= 5).map(|(k, v)| (*k, *v)).collect();
+    v.sort_by_key(|(k, _)| std::cmp::Reverse(k.len()));
+    v
+});
+/// Word-initial umlaut lost in OCR ("Offentlichkeit"), case-sensitive: `config/ocr_umlaut.txt`.
+static OCR_UMLAUT: LazyLock<HashMap<&'static str, &'static str>> =
+    LazyLock::new(|| tab_pairs(include_str!("../config/ocr_umlaut.txt")));
+/// "I" read as "l" at the start of frequent words ("lch", "ln").
+const OCR_L_FOR_I: &[(&str, &str)] = &[
+    ("lch", "Ich"), ("ln", "In"), ("lm", "Im"), ("lhr", "Ihr"), ("lhre", "Ihre"), ("lhren", "Ihren"),
+    ("lhrer", "Ihrer"), ("lhnen", "Ihnen"), ("lhm", "Ihm"), ("lhn", "Ihn"), ("lst", "Ist"),
+];
+
+/// Text-level OCR repairs before tokenization: letter-spaced emphasis ("d i e" → "die",
+/// WP 1–8 typesetting) and the split "j a" → "ja" (WP 10 scans). Unchanged text is borrowed.
+pub fn normalize_text(text: &str) -> Cow<'_, str> {
+    let toks: Vec<&str> = text.split(' ').collect();
+    let single = |t: &str| t.chars().count() == 1 && t.chars().all(char::is_alphabetic);
+    if !toks.windows(2).any(|w| single(w[0]) && single(w[1])) {
+        return Cow::Borrowed(text);
+    }
+    let mut out: Vec<String> = Vec::with_capacity(toks.len());
+    let mut i = 0;
+    while i < toks.len() {
+        let mut j = i;
+        while j < toks.len() && single(toks[j]) {
+            j += 1;
+        }
+        let run = j - i;
+        let ja = run == 2 && toks[i] == "j" && toks[i + 1] == "a";
+        if run >= 3 || ja {
+            out.push(toks[i..j].concat());
+            i = j;
+        } else {
+            out.push(toks[i].to_string());
+            i += 1;
+        }
+    }
+    Cow::Owned(out.join(" "))
+}
+
+fn with_case_of(orig: &str, lower_repl: &str) -> String {
+    match orig.chars().next() {
+        Some(c) if c.is_uppercase() => {
+            let mut cs = lower_repl.chars();
+            cs.next().map(|f| f.to_uppercase().chain(cs).collect()).unwrap_or_default()
+        }
+        _ => lower_repl.to_string(),
+    }
+}
+
+/// Token-level normalization: OCR umlaut loss and l/I confusions (list-based), then the
+/// 1996 ß→ss reform spelling ("daß" → "dass", "Ausschuß" → "Ausschuss", also as the last part
+/// of unseen compounds). Case of the first letter is kept. A no-op on post-2006 text except for
+/// the rare old-spelling forms that survived there.
+pub fn normalize_word(w: &str) -> Cow<'_, str> {
+    if let Some(r) = OCR_UMLAUT.get(w) {
+        return Cow::Borrowed(r);
+    }
+    if let Some((_, r)) = OCR_L_FOR_I.iter().find(|(k, _)| *k == w) {
+        return Cow::Borrowed(r);
+    }
+    if !w.contains('ß') {
+        return Cow::Borrowed(w);
+    }
+    let lower = w.to_lowercase();
+    if let Some(r) = REFORM_SS.get(lower.as_str()) {
+        return Cow::Owned(with_case_of(w, r));
+    }
+    for (k, r) in REFORM_SS_SUFFIXES.iter() {
+        if let Some(stem) = lower.strip_suffix(k) {
+            return Cow::Owned(with_case_of(w, &format!("{stem}{r}")));
+        }
+    }
+    Cow::Borrowed(w)
+}
+
+/// [`words`] after [`normalize_text`], each token passed through [`normalize_word`].
+pub fn normalized_words(text: &str) -> Vec<String> {
+    let t = normalize_text(text);
+    words(&t).into_iter().map(|w| normalize_word(w).into_owned()).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn normalization() {
+        assert_eq!(normalize_word("daß"), "dass");
+        assert_eq!(normalize_word("Daß"), "Dass");
+        assert_eq!(normalize_word("Ausschuß"), "Ausschuss");
+        assert_eq!(normalize_word("Verkehrsausschußvorsitzender"), "Verkehrsausschussvorsitzender");
+        assert_eq!(normalize_word("Großmut"), "Großmut");
+        assert_eq!(normalize_word("Abrüstungsunterausschuß"), "Abrüstungsunterausschuss");
+        assert_eq!(normalize_word("Straße"), "Straße");
+        assert_eq!(normalize_word("Buße"), "Buße");
+        assert_eq!(normalize_word("Offentlichkeit"), "Öffentlichkeit");
+        assert_eq!(normalize_word("lch"), "Ich");
+        assert_eq!(normalize_word("dass"), "dass");
+        assert!(matches!(normalize_word("Haus"), Cow::Borrowed(_)));
+        assert_eq!(normalize_text("das ist j a so"), "das ist ja so");
+        assert_eq!(normalize_text("Das ist d i e Frage"), "Das ist die Frage");
+        assert_eq!(normalize_text("Punkt a und b"), "Punkt a und b");
+        assert!(matches!(normalize_text("nichts zu tun"), Cow::Borrowed(_)));
+        assert_eq!(normalized_words("Ich weiß, daß d i e Offentlichkeit"), ["Ich", "weiß", "dass", "die", "Öffentlichkeit"]);
+    }
+
+    #[test]
     fn words_basic() {
+
         assert_eq!(
             words("Im Jahr 2024 sprach die Größe: 316 Stimmen, Bündnis!"),
             ["Im", "Jahr", "sprach", "die", "Größe", "Stimmen", "Bündnis"]

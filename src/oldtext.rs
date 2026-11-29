@@ -120,6 +120,9 @@ pub fn iso_date(d: &str) -> String {
 pub struct TextStats {
     /// Party labels in turn heads that the normalization table does not know.
     pub unknown_parties: BTreeMap<String, usize>,
+    /// MPs listed in the table of contents per session: (session, [(surname, party)]).
+    /// Recall proxy for WPs without XML (`validate-text`).
+    pub toc: Vec<(u32, Vec<(String, String)>)>,
     pub missing_beginn: usize,
     pub missing_schluss: usize,
 }
@@ -130,8 +133,31 @@ impl TextStats {
             *self.unknown_parties.entry(k.clone()).or_default() += v;
         }
         self.missing_beginn += o.missing_beginn;
+        self.toc.extend(o.toc.iter().cloned());
         self.missing_schluss += o.missing_schluss;
     }
+}
+
+/// Bump when the segmentation output changes; `parse --archive` re-parses archives parsed with
+/// an older version.
+pub const SEGMENTER_VERSION: u32 = 3;
+
+// ---------------------------------------------------------------------------------------------
+// Era-dependent layout
+
+
+/// Page layout of the archive text (docs/historical.md, survey).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layout {
+    /// WP 1–13: one paragraph per line; page captions next to running headers (WP 13: also
+    /// after blank lines mid-speech).
+    Unwrapped,
+    /// WP 14–18: hard-wrapped columns with end-of-line hyphenation and column markers.
+    Wrapped,
+}
+
+pub fn layout_for(wp: u16) -> Layout {
+    if wp <= 13 { Layout::Unwrapped } else { Layout::Wrapped }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -157,14 +183,58 @@ fn normalize_lines(raw: &str) -> Vec<String> {
             let mut s = String::with_capacity(l.len());
             for c in l.chars() {
                 match c {
-                    '\r' | '\u{ad}' | '\u{1}' => {}
+                    // bullets and boxes are OCR noise of the scans ("(Zuruf …) •")
+                    '\r' | '\u{ad}' | '\u{1}' | '•' | '■' | '▪' => {}
                     '\t' | '\u{a0}' | '\u{2009}' | '\u{202f}' => s.push(' '),
                     _ => s.push(c),
                 }
             }
             fix_punct_spacing(s.trim())
         })
-        .collect()
+        .flat_map(split_beginn)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .fold(Vec::new(), |mut acc: Vec<String>, l| {
+            // "Die Sitzung wird um 10 Uhr 2 Minuten durch" / "den Präsidenten Dr. Köhler eröffnet."
+            if let Some(prev) = acc.last_mut() {
+                if sitzung_wird(prev) && !prev.contains("eröffnet") && l.contains("eröffnet") && l.len() < 120 {
+                    prev.push(' ');
+                    prev.push_str(&l);
+                    return acc;
+                }
+            }
+            acc.push(l);
+            acc
+        })
+}
+
+/// Start of the WP 1–2 opening formula "Die Sitzung wird um … eröffnet." (OCR: "I Die …",
+/// "Die -Sitzung").
+fn sitzung_wird(l: &str) -> bool {
+    let t = l.trim_start_matches(['I', '|', ' ']);
+    t.starts_with("Die") && t.find("Sitzung wird").is_some_and(|p| p < 8) && l.len() < 250
+}
+
+/// `(Beginn: 21.13 Uhr.)` → `Beginn: 21.13 Uhr`; `Beginn: 9.02 Uhr Vizepräsident Scheel: …` is
+/// split into two lines (WP 1–13 OCR).
+fn split_beginn(l: String) -> Vec<String> {
+    // `Stenographischer BerichtBeginn: 16.02 Uhr` (4/176)
+    if let Some(p) = l.find("Beginn:").filter(|&p| p > 0 && l[..p].trim_end().ends_with("Bericht")) {
+        return vec![l[..p].trim_end().to_string(), l[p..].to_string()];
+    }
+    let inner = l.strip_prefix('(').and_then(|x| x.strip_suffix(')')).map(|x| x.trim_end_matches('.'));
+    if let Some(b) = inner.filter(|b| b.starts_with("Beginn") && b.len() < 40) {
+        return vec![b.to_string()];
+    }
+    if l.starts_with("Beginn") && l.len() >= 40 {
+        if let Some(p) = l.find(" Uhr ") {
+            if p < 30 {
+                let rest = l[p + 5..].trim_start_matches(['.', ' ']).to_string();
+                return vec![l[..p + 4].to_string(), rest];
+            }
+        }
+    }
+    vec![l]
 }
 
 /// Later WP 18 files set a space before punctuation (`eröffnet .`, `Dr . Thomas`, `13 .00 Uhr`).
@@ -246,10 +316,21 @@ struct SessionSpan {
 }
 
 fn is_beginn(l: &str) -> bool {
-    l.len() < 40 && l.starts_with("Beginn") && l.contains("Uhr") && {
-        let r = l["Beginn".len()..].trim_start();
-        r.starts_with(':') || r.starts_with(|c: char| c.is_ascii_digit())
+    // WP 1–2: "Die Sitzung wird um 14 Uhr 45 Minuten durch den Präsidenten Dr. Köhler eröffnet."
+    // (not "… wieder eröffnet" after a break)
+    if sitzung_wird(l) {
+        return l.contains("eröffnet") && !l.contains("wieder") && !l.contains("erneut");
     }
+    // "Begin:" is an OCR variant (5/24)
+    let kw = if l.starts_with("Beginn") { "Beginn" } else { "Begin" };
+    if !(l.len() < 40 && l.starts_with(kw)) {
+        return false;
+    }
+    let r = l[kw.len()..].trim_start();
+    let time = r.trim_start_matches(':').trim().trim_end_matches('.');
+    // `Beginn: 9.01` without "Uhr" (4/69)
+    let bare_time = !time.is_empty() && time.len() <= 5 && time.chars().all(|c| c.is_ascii_digit() || c == '.');
+    (l.contains("Uhr") || bare_time) && (r.starts_with(':') || r.starts_with(|c: char| c.is_ascii_digit()))
 }
 
 fn is_schluss(l: &str) -> bool {
@@ -274,6 +355,15 @@ fn session_number_before(lines: &[String], beginn: usize) -> Option<u32> {
 
 fn split_sessions(lines: &[String]) -> Vec<SessionSpan> {
     let mut beginns: Vec<usize> = lines.iter().enumerate().filter(|(_, l)| is_beginn(l)).map(|(i, _)| i).collect();
+    if beginns.is_empty() {
+        // No opening formula (1/1, the constituent session): the debate starts at the first
+        // chair turn head after the table of contents.
+        if let Some(i) = (0..lines.len()).find(|&i| {
+            !lines[i].contains(". . .") && matches!(detect_head(lines, i), Some((Head { kind: HeadKind::Chair(_), .. }, _, _)))
+        }) {
+            beginns.push(i.saturating_sub(1));
+        }
+    }
     // A repeated first page yields two `Beginn` lines close together: keep the later one.
     beginns.dedup_by(|later, earlier| {
         if *later - *earlier < 60 {
@@ -355,13 +445,14 @@ fn is_footnote(l: &str) -> bool {
 /// captions next to a header (`Dr. Gregor Gysi`, `Bundesminister Dr. Wolfgang Schäuble`; they
 /// stand before or after the header). A caption must name someone with a turn head in this
 /// text or start with a role word.
-fn strip_page_noise(lines: &[String]) -> Vec<String> {
+fn strip_page_noise(lines: &[String], layout: Layout) -> Vec<String> {
     let names: std::collections::HashSet<String> = (0..lines.len())
         .filter_map(|i| detect_head(lines, i))
         .map(|(h, _, _)| h.surname().to_lowercase())
         .collect();
+    let unwrapped = layout == Layout::Unwrapped;
     let is_caption = |l: &str| {
-        caption_surname(l).is_some_and(|last| {
+        caption_surname(l, unwrapped).is_some_and(|last| {
             names.contains(&last.to_lowercase())
                 || CAPTION_ROLES.contains(&l.split_whitespace().next().unwrap_or(""))
         })
@@ -380,6 +471,23 @@ fn strip_page_noise(lines: &[String]) -> Vec<String> {
             let wrapped_head = lines.get(j + 1).is_some_and(|n| n.starts_with('(') && n.contains("):"));
             if is_caption(&lines[j]) && !is_running_header(&lines[j]) && !wrapped_head {
                 drop[j] = true;
+            }
+        }
+    }
+    if unwrapped {
+        // WP 13: bare name captions after a blank line (page/column break) mid-speech.
+        for j in 1..lines.len() {
+            if lines[j - 1].is_empty() && !drop[j] && is_caption(&lines[j]) && names.contains(&caption_surname(&lines[j], true).unwrap_or("").to_lowercase()) {
+                drop[j] = true;
+            }
+        }
+        // WP 1–2: page captions in parentheses, `(Arndgen)`, `(Präsident Dr. Köhler)`,
+        // `(Meyer [Westfalen])` — otherwise they would be taken for interjections.
+        for (j, l) in lines.iter().enumerate() {
+            if let Some(inner) = paren_caption(l) {
+                if is_caption(&inner) {
+                    drop[j] = true;
+                }
             }
         }
     }
@@ -414,11 +522,26 @@ const CAPTION_ROLES: &[&str] = &[
 
 /// A page-top running caption naming the current speaker: `Dr. Gregor Gysi`,
 /// `Bundeskanzlerin Dr. Angela Merkel`, `Präsident Dr. Norbert Lammert`.
-fn caption_surname(l: &str) -> Option<&str> {
+/// `(Meyer [Westfalen])` → `Meyer (Westfalen)`, for lines wholly in one pair of parentheses.
+fn paren_caption(l: &str) -> Option<String> {
+    let inner = l.strip_prefix('(')?.strip_suffix(')')?.trim();
+    if inner.len() > 80 || inner.contains(['(', ')', ':']) {
+        return None;
+    }
+    Some(inner.replace('[', "(").replace(']', ")"))
+}
+
+/// With `ort`, a trailing `(Ort)` group is allowed (`Müller (Berlin)`, WP 1–13 captions).
+fn caption_surname(l: &str, ort: bool) -> Option<&str> {
+    let l = match split_last_group(l) {
+        Some((name, o)) if ort && o.len() <= 40 && !o.contains(['(', ')']) => name,
+        _ => l,
+    };
     if l.len() > 90 || l.contains([':', ',', '(', ')', '!', '?', ';', '–']) || l.ends_with('-') {
         return None;
     }
     let toks: Vec<&str> = l.split_whitespace().collect();
+    let toks = if ort && toks.len() > 1 && toks[0] == "Frau" { toks[1..].to_vec() } else { toks };
     if toks.is_empty() || toks.len() > 9 {
         return None;
     }
@@ -553,6 +676,9 @@ struct Head {
     speaker: Speaker,
     /// The party label as written, when it is not in the normalization table.
     unknown_party: Option<String>,
+    /// Interjections printed inside the head (`… Bundeskanzler (von der SPD mit Beifall
+    /// begrüßt):`); stored as comments of the turn.
+    comments: Vec<String>,
 }
 
 impl Head {
@@ -610,7 +736,9 @@ fn parse_name(s: &str) -> Option<Name> {
     if toks.is_empty() || toks.len() > 9 {
         return None;
     }
-    if NOT_NAME_START.contains(&toks[0]) {
+    // "Frau Dr. Probst", "Frau Renger" (WP 1–13 heads and captions)
+    let toks = if toks.len() > 1 && toks[0] == "Frau" { &toks[1..] } else { &toks[..] };
+    if NOT_NAME_START.contains(&toks[0]) || CHAIR_WORDS.contains(&toks[0]) {
         return None;
     }
     let mut i = 0;
@@ -716,6 +844,28 @@ const HEAD_PARTIES: &[(&str, &str)] = &[
     ("GB/BHE", "GB/BHE"),
     ("SSW", "SSW"),
     ("SRP", "SRP"),
+    // WP 1–2 groups and Fraktionen (kept under their historical label)
+    ("NR", "NR"), // Nationale Rechte (1949–50, then DRP)
+    ("BHE-DG", "BHE-DG"), // BHE–Deutsche Gemeinschaft (WP 1 group)
+    ("EHE-DG", "BHE-DG"),
+    ("DP/DPB", "DP/DPB"), // Deutsche Partei / Deutsche Partei Bayern (1951–53)
+    ("DPB", "DP/DPB"),
+    ("DA", "DA"), // Demokratische Arbeitsgemeinschaft (FDP split 1956, then FVP)
+    ("COU", "CDU"),
+    ("KP", "KPD"),
+    ("BG/BHE", "GB/BHE"),
+    ("GB/BHF", "GB/BHE"),
+    ("GH/BHE", "GB/BHE"),
+    ("GBBHE", "GB/BHE"),
+    // OCR variants seen in WP 1–13 heads
+    ("EDP", "FDP"),
+    ("SF'D", "SPD"),
+    ("SPP", "SPD"),
+    ("CDU'CSU", "CDU/CSU"),
+    ("CDU/CSÙ", "CDU/CSU"),
+    ("CMU/CSU", "CDU/CSU"),
+    ("GRUÑE", "GRÜNE"),
+    ("GRUNE", "GRÜNE"),
 ];
 
 fn party_key(raw: &str) -> String {
@@ -726,7 +876,80 @@ fn party_key(raw: &str) -> String {
 /// Normalize a party label from a turn head.
 pub fn head_party(raw: &str) -> Option<&'static str> {
     let k = party_key(raw);
-    HEAD_PARTIES.iter().find(|(p, _)| party_key(p) == k).map(|(_, c)| *c)
+    let find = |k: &str| HEAD_PARTIES.iter().find(|(p, _)| party_key(p) == k).map(|(_, c)| *c);
+    find(&k)
+        // `SPD.` (OCR), `GRÜNE.`
+        .or_else(|| find(k.trim_end_matches('.')))
+        // Berlin members and guests/Hospitanten of a Fraktion (WP 1–10): `SPD-Gast`, `FDP-Hosp.`
+        .or_else(|| {
+            ["GAST", "HOSP.", "HOSP", "HOSPITANT"]
+                .iter()
+                .find_map(|suf| k.strip_suffix(suf).or_else(|| k.strip_prefix(suf)))
+                .and_then(find)
+        })
+}
+
+/// [`head_party`] with OCR-tolerant fallback, for turn heads.
+fn head_party_fuzzy(raw: &str) -> Option<&'static str> {
+    head_party(raw).or_else(|| fuzzy_party(raw))
+}
+
+/// Optimal-string-alignment distance (edits incl. adjacent transpositions).
+pub(crate) fn osa_distance(a: &[char], b: &[char]) -> usize {
+    let (n, m) = (a.len(), b.len());
+    let mut d = vec![vec![0usize; m + 1]; n + 1];
+    for (i, row) in d.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for j in 0..=m {
+        d[0][j] = j;
+    }
+    for i in 1..=n {
+        for j in 1..=m {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            d[i][j] = (d[i - 1][j] + 1).min(d[i][j - 1] + 1).min(d[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                d[i][j] = d[i][j].min(d[i - 2][j - 2] + 1);
+            }
+        }
+    }
+    d[n][m]
+}
+
+/// OCR-damaged labels in heads (`CDU %CSU`, `CDT T/CSU`, `PSD`, `NDP`): compare the letters
+/// only against the canonical labels; accept a unique nearest label within 1 edit (2 for long
+/// labels). Only for all-caps input, so surnames are never mistaken for parties. Heads only
+/// (not ToC lines).
+fn fuzzy_party(raw: &str) -> Option<&'static str> {
+    if raw.chars().any(|c| c.is_lowercase()) {
+        return None;
+    }
+    let letters = |s: &str| -> Vec<char> { s.chars().filter(|c| c.is_alphabetic()).flat_map(char::to_uppercase).collect() };
+    let k = letters(raw);
+    if k.len() < 3 {
+        return None;
+    }
+    let mut best: Option<(usize, &'static str)> = None;
+    let mut tie = false;
+    // Only the large parties: small labels (BP, DP, AfD) are too close to abbreviations like
+    // `BPA` or `AA` in ToC lines and too rare to matter.
+    for canon in ["CDU/CSU", "SPD", "FDP", "GRÜNE", "BÜNDNIS 90/DIE GRÜNEN", "DIE LINKE", "PDS"] {
+        let c = letters(canon);
+        let d = osa_distance(&k, &c);
+        let limit = if c.len() >= 6 { 2 } else { 1 };
+        if d > limit {
+            continue;
+        }
+        match best {
+            Some((bd, _)) if d > bd => {}
+            Some((bd, _)) if d == bd => tie = true,
+            _ => {
+                best = Some((d, canon));
+                tie = false;
+            }
+        }
+    }
+    if tie { None } else { best.map(|(_, c)| c) }
 }
 
 /// Unknown labels are only accepted as parties when they look like one (mostly capitals).
@@ -753,7 +976,7 @@ const ROLE_WORDS: &[&str] = &[
     "Präsident", "Präsidentin", "Bundespräsident", "Bundespräsidentin", "Wehrbeauftragter",
     "Wehrbeauftragte", "Beauftragter", "Beauftragte", "Bundesbeauftragter", "Bundesbeauftragte",
     "Staatsrat", "Staatsrätin", "Berichterstatter", "Berichterstatterin", "Bevollmächtigter",
-    "Bevollmächtigte", "Generalsekretär",
+    "Bevollmächtigte", "Generalsekretär", "Schriftführer", "Schriftführerin",
 ];
 
 /// Split a trailing balanced `( … )` group: `"A (B)"` → `("A", "B")`.
@@ -792,8 +1015,59 @@ fn collapse_ws(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Words that mark a parenthesised group inside a head as an interjection, not a party/Ort.
+const HEAD_INTERJECTION_CUES: &[&str] =
+    &["Beifall", "begrüßt", "Zuruf", "Heiterkeit", "Lachen", "Unruhe", "Widerspruch", "Glocke", "Abg."];
+
+/// Remove parenthesised interjections from a head: `Gerhard Schröder, Bundeskanzler (von der
+/// SPD mit Beifall begrüßt)` → (`Gerhard Schröder, Bundeskanzler`, [`(von der SPD …)`]).
+fn strip_head_interjections(s: &str) -> (String, Vec<String>) {
+    if !s.contains('(') {
+        return (s.to_string(), Vec::new());
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut comments = Vec::new();
+    let mut rest = s;
+    while let Some(o) = rest.find('(') {
+        // balanced group starting at o
+        let mut depth = 0;
+        let mut close = None;
+        for (k, c) in rest[o..].char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = Some(o + k);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(c) = close else { break };
+        let group = &rest[o..=c];
+        if HEAD_INTERJECTION_CUES.iter().any(|w| group.contains(w)) {
+            out.push_str(rest[..o].trim_end());
+            comments.push(group.to_string());
+        } else {
+            out.push_str(&rest[..=c]);
+        }
+        rest = &rest[c + 1..];
+    }
+    out.push_str(rest);
+    (collapse_ws(&out), comments)
+}
+
 /// Classify a head (the text before the colon, wrapped lines already joined).
 fn parse_head(s: &str) -> Option<Head> {
+    let (s, comments) = strip_head_interjections(&collapse_ws(s));
+    let mut h = parse_head_clean(&s)?;
+    h.comments = comments;
+    Some(h)
+}
+
+fn parse_head_clean(s: &str) -> Option<Head> {
     let s = collapse_ws(s);
     let s = s.trim();
     if s.is_empty() || s.chars().count() > 230 || s.contains(['!', '?', ';', '"', '„', '“']) {
@@ -810,12 +1084,28 @@ fn parse_head(s: &str) -> Option<Head> {
         }
         let mut sp = name_speaker(parse_name(rest)?);
         sp.rolle_lang = Some(role);
-        return Some(Head { kind: HeadKind::Gov, speaker: sp, unknown_party: None });
+        return Some(Head { kind: HeadKind::Gov, speaker: sp, unknown_party: None, comments: Vec::new() });
+    }
+    // `Abg. Dr. Schmid (Frankfurt) :` (elections in the constituent session, WP 1–5): MP without party.
+    if first == "Abg." {
+        let rest = s[first.len()..].trim();
+        let (name, ort) = match split_last_group(rest) {
+            Some((n, o)) if !o.contains(['(', ')']) && o.len() <= 40 => (n, Some(o)),
+            _ => (rest, None),
+        };
+        if let Some(p) = ort.and_then(head_party) {
+            let mut sp = name_speaker(parse_name(name)?);
+            sp.fraktion = Some(p.to_string());
+            return Some(Head { kind: HeadKind::Mp, speaker: sp, unknown_party: None, comments: Vec::new() });
+        }
+        let mut sp = name_speaker(parse_name(name)?);
+        sp.ortszusatz = ort.map(str::to_string);
+        return Some(Head { kind: HeadKind::Mp, speaker: sp, unknown_party: None, comments: Vec::new() });
     }
     if CHAIR_WORDS.contains(&first) {
         let rest = s[first.len()..].trim();
         parse_name(rest)?;
-        return Some(Head { kind: HeadKind::Chair(s.to_string()), speaker: Speaker::default(), unknown_party: None });
+        return Some(Head { kind: HeadKind::Chair(s.to_string()), speaker: Speaker::default(), unknown_party: None, comments: Vec::new() });
     }
     // `Name (Ort) (PARTEI)` / `Name (Land)` / `Name (Fortsetzung)`, optionally `, Rolle`.
     let (base, role) = match s.find(", ") {
@@ -838,18 +1128,30 @@ fn parse_head(s: &str) -> Option<Head> {
             sp.rolle_lang = Some(r.to_string());
         }
         if last == "Fortsetzung" {
-            return Some(Head { kind: HeadKind::Continuation, speaker: sp, unknown_party: None });
+            return Some(Head { kind: HeadKind::Continuation, speaker: sp, unknown_party: None, comments: Vec::new() });
+        }
+        let gov_role = role.is_some_and(|r| {
+            ROLE_WORDS.contains(&r.split_whitespace().next().unwrap_or("")) && crate::zenodo::role_kind(r) != "bundesrat"
+        });
+        if gov_role && ort.is_none() && !last.is_empty() && last.len() <= 40 && head_party_fuzzy(last).is_none() {
+            // `Schmidt (Hamburg), Bundesminister der Verteidigung`: the group is an Ortszusatz.
+            if let Some(name) = parse_name(before) {
+                let mut sp = name_speaker(name);
+                sp.ortszusatz = Some(last.to_string());
+                sp.rolle_lang = role.map(str::to_string);
+                return Some(Head { kind: HeadKind::Gov, speaker: sp, unknown_party: None, comments: Vec::new() });
+            }
         }
         if let Some(land) = LAENDER.iter().find(|l| party_key(l) == party_key(last)) {
             sp.bdland = Some(land.to_string());
-            return Some(Head { kind: HeadKind::Bundesrat, speaker: sp, unknown_party: None });
+            return Some(Head { kind: HeadKind::Bundesrat, speaker: sp, unknown_party: None, comments: Vec::new() });
         }
-        if let Some(p) = head_party(last) {
+        if let Some(p) = head_party_fuzzy(last) {
             sp.fraktion = Some(p.to_string());
-            return Some(Head { kind: HeadKind::Mp, speaker: sp, unknown_party: None });
+            return Some(Head { kind: HeadKind::Mp, speaker: sp, unknown_party: None, comments: Vec::new() });
         }
         if looks_like_party(last) {
-            return Some(Head { kind: HeadKind::Mp, speaker: sp, unknown_party: Some(last.to_string()) });
+            return Some(Head { kind: HeadKind::Mp, speaker: sp, unknown_party: Some(last.to_string()), comments: Vec::new() });
         }
         return None;
     }
@@ -870,7 +1172,7 @@ fn parse_head(s: &str) -> Option<Head> {
     } else {
         HeadKind::Gov
     };
-    Some(Head { kind, speaker: sp, unknown_party: None })
+    Some(Head { kind, speaker: sp, unknown_party: None, comments: Vec::new() })
 }
 
 /// Try to read a turn head starting at line `i` (heads may wrap over up to 3 lines).
@@ -878,7 +1180,9 @@ fn parse_head(s: &str) -> Option<Head> {
 fn detect_head(lines: &[String], i: usize) -> Option<(Head, usize, String)> {
     let l0 = &lines[i];
     let c0 = l0.chars().next()?;
-    if !c0.is_uppercase() {
+    // `van Delden (CDU/CSU) :`, `von Hassel, Bundesminister …:`
+    let particle_start = || NAME_PARTICLES.contains(&l0.split_whitespace().next().unwrap_or(""));
+    if !c0.is_uppercase() && !particle_start() {
         return None;
     }
     let mut acc = String::new();
@@ -961,7 +1265,7 @@ impl Segmenter {
 }
 
 /// Split cleaned lines (page noise stripped) into turns.
-fn segment(lines: &[String], stats: &mut TextStats) -> (Vec<Turn>, Vec<Item>) {
+fn segment(lines: &[String], layout: Layout, stats: &mut TextStats) -> (Vec<Turn>, Vec<Item>) {
     let mut sg = Segmenter { turns: Vec::new(), pre: Vec::new(), buf: String::new() };
     let mut i = 0;
     // Paragraph start: first line, after a blank line / page break, after a finished sentence,
@@ -994,7 +1298,8 @@ fn segment(lines: &[String], stats: &mut TextStats) -> (Vec<Turn>, Vec<Item>) {
                 if let Some(p) = &head.unknown_party {
                     *stats.unknown_parties.entry(p.clone()).or_default() += 1;
                 }
-                sg.turns.push(Turn { head, items: Vec::new() });
+                let items = head.comments.iter().cloned().map(Item::Comment).collect();
+                sg.turns.push(Turn { head, items });
                 sg.buf = rest;
                 i = last + 1;
                 para_start = sg.buf.is_empty();
@@ -1019,6 +1324,14 @@ fn segment(lines: &[String], stats: &mut TextStats) -> (Vec<Turn>, Vec<Item>) {
         }
         join_wrapped(&mut sg.buf, l);
         para_start = false;
+        if layout == Layout::Unwrapped {
+            // One paragraph per line; a line ending in a hyphen continues (page break inside a
+            // word: `Septem-` / header / caption / `ber 1965`).
+            para_start = true;
+            if !l.ends_with('-') {
+                sg.flush();
+            }
+        }
         i += 1;
     }
     sg.flush();
@@ -1271,6 +1584,98 @@ fn annex_top(pre: &[Item]) -> (Option<String>, Option<String>) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Table of contents (validation only)
+
+/// `3286 B`, `4555* A`, `1111B`, `3286 B, D` — a page reference in a ToC line. Returns the
+/// number of tokens it spans starting at `k`, or 0.
+fn page_ref_len(toks: &[&str], k: usize) -> usize {
+    let t = toks[k].trim_end_matches(',');
+    let digits = t.trim_end_matches(|c: char| ('A'..='D').contains(&c)).trim_end_matches('*');
+    if digits.is_empty() || digits.len() > 5 || !digits.chars().all(|c| c.is_ascii_digit()) {
+        return 0;
+    }
+    if digits.len() < t.len() && t.ends_with(|c: char| ('A'..='D').contains(&c)) {
+        return 1; // `1111B`
+    }
+    if let Some(n) = toks.get(k + 1) {
+        let n = n.trim_end_matches([',', '.']);
+        if n.len() == 1 && ('A'..='D').contains(&n.chars().next().unwrap()) {
+            return 2;
+        }
+    }
+    // bare page number at the line end (`Anlage 3151`) — only after dot leaders
+    0
+}
+
+/// MP entries (`Name [(Ort)] (PARTEI)` or `Name [(Ort)] PARTEI`, followed by a page reference)
+/// in table-of-contents lines.
+pub fn toc_mps(lines: &[String]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for l in lines {
+        let toks: Vec<&str> = l.split_whitespace().collect();
+        let mut start = 0;
+        let mut k = 0;
+        while k < toks.len() {
+            let n = page_ref_len(&toks, k);
+            if n == 0 {
+                k += 1;
+                continue;
+            }
+            let entry: Vec<&str> = toks[start..k]
+                .iter()
+                .copied()
+                .filter(|t| !t.chars().all(|c| c == '.' || c == '…'))
+                .collect();
+            let entry = entry.join(" ");
+            let entry = entry.trim_end_matches(['.', ' ', '…']);
+            if let Some(e) = toc_entry(entry) {
+                out.push(e);
+            }
+            k += n;
+            // further references `, 3287 A`
+            while k < toks.len() {
+                let m = page_ref_len(&toks, k);
+                if m == 0 && !(toks[k].len() == 2 && toks[k].ends_with(',')) && toks[k] != "," {
+                    break;
+                }
+                k += m.max(1);
+            }
+            start = k;
+        }
+    }
+    out
+}
+
+fn toc_entry(e: &str) -> Option<(String, String)> {
+    // `Frau Niggemeyer (CDU), Berichterstatterin`, `Wehner (SPD) (zur Geschäftsordnung)`
+    if e.contains("Schriftlich") || e.contains("schriftlich") {
+        return None; // written report / statement in the annex, no turn head
+    }
+    let e = e.split(", ").next().unwrap_or(e);
+    let e = match split_last_group(e) {
+        Some((before, g)) if head_party(g).is_none() && before.ends_with(')') => before,
+        _ => e,
+    };
+    let (name, party) = if let Some((before, last)) = split_last_group(e) {
+        (before, head_party(last)?)
+    } else {
+        let toks: Vec<&str> = e.split_whitespace().collect();
+        (1..=3.min(toks.len().saturating_sub(1))).rev().find_map(|n| {
+            let p = head_party(&toks[toks.len() - n..].join(" "))?;
+            let cut = e.len() - toks[toks.len() - n..].join(" ").len();
+            Some((e[..cut].trim_end(), p))
+        })?
+    };
+    let name = match split_last_group(name) {
+        Some((n, _ort)) => n,
+        None => name,
+    };
+    let n = parse_name(name)?;
+    let party = if matches!(party, "CDU" | "CSU") { "CDU/CSU" } else { party };
+    Some((n.nachname, party.to_string()))
+}
+
+// ---------------------------------------------------------------------------------------------
 // Entry point
 
 /// Parse one archive text (`<TEXT>` content) into its protocol(s) — usually one, some files hold two.
@@ -1297,7 +1702,10 @@ pub fn parse_text_protocol_stats(
     // Speech numbering continues across parts of the same session (e.g. a Gedenkstunde
     // printed after the regular sitting in the same file).
     let mut seqs: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+    let mut prev_end = 0;
     for (k, sp) in spans.iter().enumerate() {
+        let front = prev_end.min(sp.start)..sp.start;
+        prev_end = sp.annex_end;
         // The same part printed twice (14/17 repeats its Gedenkstunde): keep the first.
         if spans[..k].iter().any(|o| lines[o.start..o.end] == lines[sp.start..sp.end]) {
             continue;
@@ -1311,9 +1719,11 @@ pub fn parse_text_protocol_stats(
             (_, None, Some(n)) => n,
             _ => bail!("{nr}: cannot determine session number"),
         };
+        stats.toc.push((session, toc_mps(&lines[front])));
         let seq = seqs.entry(session).or_default();
-        let debate = strip_page_noise(&lines[sp.start..sp.end]);
-        let (turns, _) = segment(&debate, &mut stats);
+        let layout = layout_for(wp);
+        let debate = strip_page_noise(&lines[sp.start..sp.end], layout);
+        let (turns, _) = segment(&debate, layout, &mut stats);
         let mut asm = Assembler {
             wp,
             session,
@@ -1329,8 +1739,8 @@ pub fn parse_text_protocol_stats(
         if sp.end < sp.annex_end {
             let annex = &lines[(sp.end + 1).min(sp.annex_end)..sp.annex_end];
             for (s, e) in annex_blocks(annex) {
-                let block = strip_page_noise(&annex[s..e]);
-                let (turns, pre) = segment(&block, &mut stats);
+                let block = strip_page_noise(&annex[s..e], layout);
+                let (turns, pre) = segment(&block, layout, &mut stats);
                 let (top_id, top_title) = annex_top(&pre);
                 let mut asm = Assembler {
                     wp,
@@ -1454,6 +1864,11 @@ Dr. Kirsten Tackmann (DIE LINKE): Wir lehnen ab.\r\n\
         assert_eq!(lines[sp.start], "Präsident Dr. Norbert Lammert:");
         assert_eq!(lines[sp.end], "(Schluss: 20.59 Uhr)");
         assert_eq!(sp.annex_end, lines.len());
+        assert_eq!(split_beginn("(Beginn: 21.13 Uhr.)".into()), vec!["Beginn: 21.13 Uhr"]);
+        assert_eq!(split_beginn("Beginn: 9.02 Uhr Vizepräsident Scheel: Die Sitzung ist eröffnet.".into()), vec!["Beginn: 9.02 Uhr", "Vizepräsident Scheel: Die Sitzung ist eröffnet."]);
+        assert!(is_beginn("Begin: 9.01 Uhr") && is_beginn("Beginn: 9.01") && !is_beginn("Beginn: Wir"));
+        assert_eq!(split_beginn("Stenographischer BerichtBeginn: 16.02 Uhr".into()), vec!["Stenographischer Bericht", "Beginn: 16.02 Uhr"]);
+
         assert!(is_beginn("Beginn: 9.00 Uhr") && is_beginn("Beginn: 13 .00 Uhr") && !is_beginn("Beginn der 90er Jahre"));
         assert!(is_schluss("(Schluß der Sitzung: 13.29 Uhr)") && !is_schluss("Schluss: Wir müssen"));
         // repeated first page → one session; two sessions in one file → two spans
@@ -1481,14 +1896,30 @@ Dr. Kirsten Tackmann (DIE LINKE): Wir lehnen ab.\r\n\
         let lines = ls(&format!(
             "Dr. Gregor Gysi (DIE LINKE):\nText am Ende\n\nBundesminister Dr. Wolfgang Schäuble\n\n{HDR_L}\n\nDr. Gregor Gysi\n\n(A) (C)\n\n(D)(B)\nweiter\n1) Anlage 3\n{HDR_R}\n(A) (C)\nAngela Merkel\nund so weiter"
         ));
-        let out = strip_page_noise(&lines);
+        let out = strip_page_noise(&lines, Layout::Wrapped);
         assert_eq!(
             out,
             ls(&format!("Dr. Gregor Gysi (DIE LINKE):\nText am Ende\n\n\n{PAGE_BREAK}\n\n\n\nweiter\n{PAGE_BREAK}\nAngela Merkel\nund so weiter"))
         );
-        assert_eq!(caption_surname("Bundeskanzlerin Dr. Angela Merkel"), Some("Merkel"));
-        assert_eq!(caption_surname("Meine Damen und Herren"), None);
-        assert_eq!(caption_surname("die Zukunft"), None);
+        assert_eq!(caption_surname("Bundeskanzlerin Dr. Angela Merkel", false), Some("Merkel"));
+        assert_eq!(caption_surname("Meine Damen und Herren", false), None);
+        assert_eq!(caption_surname("die Zukunft", false), None);
+        assert_eq!(caption_surname("Müller (Berlin)", false), None);
+        assert_eq!(caption_surname("Müller (Berlin)", true), Some("Müller"));
+        assert_eq!(caption_surname("Vizepräsident Frau Dr. Probst", true), Some("Probst"));
+        assert_eq!(paren_caption("(Meyer [Westfalen])").as_deref(), Some("Meyer (Westfalen)"));
+        assert_eq!(paren_caption("(Abg. Renner: Das hat mich gar nicht gewundert!)"), None);
+        let l = ls("Arndgen (CDU): Erster Satz\n\n(Arndgen)\nweiter.\n(Beifall)\n(Präsident Dr. Köhler)\nPräsident Dr. Köhler: Gut.");
+        assert_eq!(strip_page_noise(&l, Layout::Unwrapped), ls("Arndgen (CDU): Erster Satz\n\nweiter.\n(Beifall)\nPräsident Dr. Köhler: Gut."));
+        assert!(is_beginn("Die Sitzung wird um 14 Uhr 45 Minuten durch den Präsidenten Dr. Köhler eröffnet."));
+        assert!(!is_beginn("Die Sitzung wird um 16 Uhr 26 Minuten durch den Präsidenten Dr. Köhler wieder eröffnet."));
+        assert!(is_beginn("I Die Sitzung wird um 10 Uhr 23 Minuten durch den Präsidenten Dr. Köhler eröffnet."));
+        assert!(is_beginn("Die -Sitzung wird um 14 Uhr 5 Minuten durch den Präsidenten Dr. Ehlers eröffnet."));
+        let l = normalize_lines("x\nDie Sitzung wird um 10 Uhr durch\nden Präsidenten Dr. Köhler eröffnet.\nPräsident Dr. Köhler: Ja.");
+        assert_eq!(l[1], "Die Sitzung wird um 10 Uhr durch den Präsidenten Dr. Köhler eröffnet.");
+        assert_eq!(split_sessions(&ls("Inhalt\nAlterspräsident Löbe . . . 1 A\nAlterspräsident Löbe: Meine Damen\nText\n(Schluß der Sitzung: 18 Uhr)"))[0].start, 2);
+
+
     }
 
     // -- step 5: joining -------------------------------------------------------------------------
@@ -1547,6 +1978,24 @@ Dr. Kirsten Tackmann (DIE LINKE): Wir lehnen ab.\r\n\
             assert_eq!(head_party(raw), Some(c), "{raw}");
         }
         assert_eq!(head_party("XYZ"), None);
+        assert_eq!(head_party("SPD-Gast"), Some("SPD"));
+        assert_eq!(head_party("FDP-Hosp."), Some("FDP"));
+        assert_eq!(head_party("Gast CDU/CSU"), Some("CDU/CSU"));
+        assert_eq!(head_party("Gast-FDP"), Some("FDP"));
+        assert_eq!(head_party("GB-BHE"), Some("GB/BHE"));
+        assert_eq!(head_party("DP/ DPB"), Some("DP/DPB"));
+
+        assert_eq!(head_party("SPD."), Some("SPD"));
+        assert_eq!(head_party("F.D.P."), Some("FDP"));
+        for (raw, c) in [("CDU %CSU", "CDU/CSU"), ("CDT T/CSU", "CDU/CSU"), ("CUD/CSU", "CDU/CSU"), ("SDD", "SPD"), ("CDU/C$U", "CDU/CSU"), ("CRÜNE", "GRÜNE")] {
+            assert_eq!(head_party_fuzzy(raw), Some(c), "{raw}");
+        }
+        assert_eq!(head_party("CDU %CSU"), None);
+        assert_eq!(head_party_fuzzy("Kiep"), None);
+        assert_eq!(head_party_fuzzy("SP"), None);
+        assert_eq!(head_party_fuzzy("BPA"), None);
+        assert_eq!(head_party_fuzzy("PSD"), None); // SPD or PDS
+
         assert!(looks_like_party("NEUE PARTEI") && !looks_like_party("Nicole Gohlke [DIE LINKE]"));
         assert!(!looks_like_party("Havelland"));
     }
@@ -1578,6 +2027,24 @@ Dr. Kirsten Tackmann (DIE LINKE): Wir lehnen ab.\r\n\
         assert_eq!((h.kind.clone(), h.speaker.rolle_lang.as_deref()), (HeadKind::Gov, Some("Bundeskanzlerin")));
         let h = head("Sven Morlok, Staatsminister (Sachsen)");
         assert_eq!((h.kind.clone(), h.speaker.bdland.as_deref()), (HeadKind::Bundesrat, Some("Sachsen")));
+        // interjections leaked into heads become comments
+        let h = head("Gerhard Schröder, Bundeskanzler (von der SPD und dem BÜNDNIS 90/DIE GRÜNEN mit Beifall begrüßt)");
+        assert_eq!((h.kind.clone(), h.speaker.rolle_lang.as_deref()), (HeadKind::Gov, Some("Bundeskanzler")));
+        assert_eq!(h.comments, vec!["(von der SPD und dem BÜNDNIS 90/DIE GRÜNEN mit Beifall begrüßt)"]);
+        let h = head("Dr. Günther Beckstein, Staatsminister (Bayern) (mit Beifall von der CDU/CSU begrüßt)");
+        assert_eq!((h.speaker.rolle_lang.as_deref(), h.speaker.bdland.as_deref()), (Some("Staatsminister (Bayern)"), Some("Bayern")));
+        let h = head("Dr. Helmut Kohl (CDU/CSU) (Beifall bei der CDU/CSU)");
+        assert_eq!((h.kind.clone(), h.speaker.fraktion.as_deref()), (HeadKind::Mp, Some("CDU/CSU")));
+        assert_eq!(detect_head(&ls("van Delden (CDU/CSU) : Herr Kollege"), 0).unwrap().0.speaker.nachname.as_deref(), Some("Delden"));
+        let h = head("Schmidt (Hamburg), Bundesminister der Verteidigung");
+        assert_eq!((h.kind.clone(), h.speaker.ortszusatz.as_deref()), (HeadKind::Gov, Some("Hamburg")));
+        let h = head("Frau Niggemeyer (CDU), Berichterstatterin");
+        assert_eq!((h.kind.clone(), h.speaker.fraktion.as_deref(), h.speaker.rolle_lang.as_deref()), (HeadKind::Mp, Some("CDU"), Some("Berichterstatterin")));
+        assert_eq!(head("Schmidt (Wuppertal), Bundesminister für Wirtschaft").speaker.ortszusatz.as_deref(), Some("Wuppertal"));
+        let h = head("Vizepräsident Frau Dr. Probst");
+        assert!(matches!(h.kind, HeadKind::Chair(_)));
+        assert_eq!(head("Frau Dr. Wilms, Bundesminister für Bildung und Wissenschaft").speaker.nachname.as_deref(), Some("Wilms"));
+        assert_eq!(head("Abg. Dr. Schmid (Frankfurt)").speaker.ortszusatz.as_deref(), Some("Frankfurt"));
         let h = head("Edmund Stoiber (Bayern)");
         assert_eq!((h.kind.clone(), h.speaker.bdland.as_deref()), (HeadKind::Bundesrat, Some("Bayern")));
         assert_eq!(head("Dr. Gregor Gysi (Fortsetzung)").kind, HeadKind::Continuation);
@@ -1713,6 +2180,32 @@ Volker Kauder (CDU/CSU):\nRede.\n\n(Schluss: 14.00 Uhr)\n";
         assert!(admits_question("Gestatten Sie eine Zwischenfrage?") && admits_question("Herr Beck.") && admits_question(""));
         assert!(!admits_question("Nächster Redner ist der Kollege Brandt."));
         assert!(chair_separates("Zu einer Kurzintervention Frau Hänsel.") && !chair_separates("Bitte."));
+    }
+
+    #[test]
+    fn toc_entries() {
+        let l = ls("Schneider (Bremerhaven) (DP) 3286 D, 3287 A Frage 5, Abg. Ritzel:\n\
+Ritter von Lex, Staatssekretär . . . 3287 B, D Ritzel (SPD) 3287 D\n\
+Wolfgramm (Göttingen) FDP 4533 D\nFrau Beck-Oberdorf GRÜNE 1110 B\nLutz SPD 1111B\n\
+Dr. Gregor Gysi (DIE LINKE) . . . . 4547 B\nAnlage 3151\nFrau Dr. Martiny-Glotz SPD 4545 D\n\
+Frau Niggemeyer (CDU), Berichterstatterin . . . 1038B\nWehner (SPD) (zur Geschäftsordnung) . . 1043D");
+
+        let v = toc_mps(&l);
+        let names: Vec<(&str, &str)> = v.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+        assert_eq!(
+            names,
+            vec![
+                ("Schneider", "DP"),
+                ("Ritzel", "SPD"),
+                ("Wolfgramm", "FDP"),
+                ("Beck-Oberdorf", "GRÜNE"),
+                ("Lutz", "SPD"),
+                ("Gysi", "DIE LINKE"),
+                ("Martiny-Glotz", "SPD"),
+                ("Niggemeyer", "CDU/CSU"),
+                ("Wehner", "SPD")
+            ]
+        );
     }
 
     #[test]

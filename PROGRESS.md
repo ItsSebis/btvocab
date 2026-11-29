@@ -58,8 +58,9 @@ Plan: see PLAN.md. Data notes: docs/zenodo-cpp-bt.md.
 - [x] Segmenter milestone 1 merged (src/oldtext.rs, src/textarchive.rs, `validate-text`, `parse --archive`): WP 18 text vs XML speech recall 0.995 / precision 0.969 (0.976 w/o 5 sessions with incomplete XML), word ratio median 1.000; WP 14–17 parsed into live DB: 96,729 speeches in ~21 s.
 - [x] Fixed xmlparse bug found by validation: inline speech text after the speaker announcement was dropped (~5k paragraphs WP 18–20).
 - [x] Party inference for text speeches (no speaker ids): name-based, same WP or ±1 WP; curated config/speaker_parties_names.csv (Lafontaine etc.); CDU/CSU labels unified. Remaining unassigned gov speeches: 127/12/41/46 (WP 14–17).
-- [ ] Follow-up: role strings sometimes contain leaked interjections ("(von der SPD mit Beifall begrüßt)") — strip in oldtext.rs.
-- [ ] Next segmenter milestones: WP 3–13 (unwrapped layout), WP 1–2, Stammdaten speaker ids, orthography/OCR normalization (docs/historical.md).
+- [x] Follow-up: interjections leaked into head roles are stripped (kept as comments).
+- [x] Segmenter WP 1–13 (unwrapped layout, WP 1–2 captions/opening formula/small parties), ToC cross-check in `validate-text` for WP < 18 (recall 0.973–0.994 per WP), MdB-Stammdaten speaker ids (`fetch --stammdaten`, MP heads 98.6–100% resolved), `text::normalized_words` (ß→ss reform, OCR umlaut loss; not wired into metrics yet → METRICS_VERSION bump when wired). Details and numbers: docs/historical.md "Status". WP 1–17: 369,813 text speeches in ~90 s.
+- [ ] Live DB: re-run `fetch --stammdaten` + `parse --archive --wahlperiode 1-17` (re-parses automatically: segmenter version + Stammdaten are part of the fingerprint); website export default still WP 14–21.
 - Website export default now WP 14–21; update.sh parses archives (incremental).
 
 ## 2026-11-29 (night) — user: do website explainer + style metrics, all segmenter steps, then ed8 emotions

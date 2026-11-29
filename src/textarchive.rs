@@ -51,6 +51,8 @@ pub struct ParsedArchive {
     pub protocols: Vec<Protocol>,
     pub stats: TextStats,
     pub failed: Vec<String>,
+    /// Sessions already parsed from an earlier file of the archive (skipped).
+    pub duplicates: Vec<String>,
 }
 
 /// Parse all sessions of one WP archive (in parallel).
@@ -63,12 +65,24 @@ pub fn parse_archive(wp: u16, bytes: &[u8]) -> Result<ParsedArchive> {
             (name, oldtext::parse_text_protocol_stats(w, &d.text, &d.nr, &d.date))
         })
         .collect();
-    let mut out = ParsedArchive { protocols: Vec::new(), stats: TextStats::default(), failed: Vec::new() };
+    let mut out =
+        ParsedArchive { protocols: Vec::new(), stats: TextStats::default(), failed: Vec::new(), duplicates: Vec::new() };
+    // Some archives hold the same (double) session in two files (e.g. 03097.xml and 03098.xml
+    // both contain "97. und 98. Sitzung"): keep the first file's copy.
+    let mut seen = std::collections::HashSet::new();
     for (name, r) in res {
         match r {
             Ok((ps, st)) => {
                 out.stats.merge(&st);
-                out.protocols.extend(ps);
+                let sessions: std::collections::HashSet<u32> = ps.iter().map(|p| p.session).collect();
+                for p in ps {
+                    if seen.contains(&p.session) {
+                        out.duplicates.push(format!("{name}: session {}", p.session));
+                    } else {
+                        out.protocols.push(p);
+                    }
+                }
+                seen.extend(sessions);
             }
             Err(e) => out.failed.push(format!("{name}: {e:#}")),
         }
@@ -119,6 +133,17 @@ pub fn store_archives(
         );",
     )?;
     let mut st = StoreStats { archives: 0, skipped: 0, sessions: 0, speeches: 0, per_wp: Vec::new() };
+    // Speaker ids from the MdB-Stammdaten (optional; `fetch --stammdaten`).
+    let sd_path = crate::stammdaten::path(data_dir);
+    let sd_fp = std::fs::read(&sd_path).map(|b| fingerprint(&b)).unwrap_or_else(|_| "none".into());
+    let index = crate::stammdaten::load(data_dir)?;
+    match &index {
+        Some(ix) => store_mdb_fraktionen(conn, ix)?,
+        None => eprintln!(
+            "no {}: text speeches get no speaker ids (run `fetch --stammdaten`)",
+            sd_path.display()
+        ),
+    }
     for &wp in wps {
         if wp >= FIRST_XML_WP && !include_overlap {
             eprintln!("WP {wp}: has official XML (use `parse`); skipped (pass --include-overlap to store text speeches too)");
@@ -133,7 +158,8 @@ pub fn store_archives(
             }
         };
         st.archives += 1;
-        let fp = fingerprint(&bytes);
+        // Re-parse when the segmenter or the Stammdaten changed, too.
+        let fp = format!("{}+seg{}+sd{sd_fp}", fingerprint(&bytes), oldtext::SEGMENTER_VERSION);
         let old: Option<String> = conn
             .query_row("SELECT hash FROM archive WHERE wahlperiode = ?1", [wp], |r| r.get(0))
             .ok();
@@ -144,7 +170,11 @@ pub fn store_archives(
         }
         let t = Instant::now();
         let pa = parse_archive(wp, &bytes)?;
+        if !pa.duplicates.is_empty() {
+            eprintln!("  WP {wp}: {} sessions found twice, kept the first copy: {}", pa.duplicates.len(), pa.duplicates.join(", "));
+        }
         for f in &pa.failed {
+
             eprintln!("  WP {wp}: {f}");
         }
         let n_unknown: usize = pa.stats.unknown_parties.values().sum();
@@ -161,7 +191,7 @@ pub fn store_archives(
             let mut ins = tx.prepare(
                 "INSERT INTO speech (id, rede_id, source, wahlperiode, session, date, speaker_id,
                     speaker_name, fraktion, party, role, role_kind, chair_suspect, top_id, top_title, text)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?8, ?9, ?10, 0, ?11, ?12, ?13)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?14, ?7, ?8, ?8, ?9, ?10, 0, ?11, ?12, ?13)",
             )?;
             let mut ins_c = tx.prepare("INSERT INTO comment (speech_id, seq, text) VALUES (?1, ?2, ?3)")?;
             let mut ins_q = tx.prepare("INSERT INTO quote (speech_id, seq, text) VALUES (?1, ?2, ?3)")?;
@@ -176,6 +206,7 @@ pub fn store_archives(
                         sid = format!("txt:{}#{n}", sp.rede_id);
                     }
                     let role = speech_role(sp);
+                    let speaker_id = index.as_ref().and_then(|ix| resolve_speaker(ix, p.wahlperiode, sp, role.as_deref()));
                     ins.execute(params![
                         sid,
                         sp.rede_id,
@@ -190,6 +221,7 @@ pub fn store_archives(
                         sp.top_id,
                         sp.top_title,
                         sp.main_text(),
+                        speaker_id,
                     ])?;
                     for (i, c) in sp.comments.iter().enumerate() {
                         ins_c.execute(params![sid, i as i64, c])?;
@@ -230,8 +262,56 @@ pub fn store_archives(
     Ok(st)
 }
 
+/// MdB id of a text speech's speaker, for MPs and government members who are MPs (ministers,
+/// parliamentary state secretaries); never for Bundesrat members, civil-servant state
+/// secretaries or guests (their surnames would match unrelated MdBs).
+fn resolve_speaker(ix: &crate::stammdaten::Index, wp: u16, sp: &Speech, role: Option<&str>) -> Option<String> {
+    let s = &sp.speaker;
+    if opt(&s.bdland).is_some() {
+        return None;
+    }
+    let party = opt(&s.fraktion);
+    let eligible = party.is_some()
+        || match role {
+            None => true,
+            Some(r) => role_kind(r) == "regierung" && !r.starts_with("Staatssekretär"),
+        };
+    if !eligible {
+        return None;
+    }
+    let q = crate::stammdaten::Query {
+        wp,
+        nachname: opt(&s.nachname)?,
+        vorname: opt(&s.vorname),
+        ortszusatz: opt(&s.ortszusatz),
+        party,
+    };
+    ix.resolve(&q).map(str::to_string)
+}
+
+/// Table `mdb_fraktion` (id, WP, Fraktion label) from the Stammdaten, used by party inference
+/// for speakers without a party in the head (government members).
+fn store_mdb_fraktionen(conn: &mut Connection, ix: &crate::stammdaten::Index) -> Result<()> {
+    let tx = conn.transaction()?;
+    tx.execute_batch(crate::zenodo::MDB_FRAKTION_SCHEMA)?;
+    tx.execute("DELETE FROM mdb_fraktion", [])?;
+    {
+        let mut ins = tx.prepare("INSERT OR IGNORE INTO mdb_fraktion (id, wahlperiode, seq, fraktion) VALUES (?1, ?2, ?3, ?4)")?;
+        for m in &ix.mdbs {
+            for w in &m.wps {
+                for (k, f) in w.fraktionen.iter().enumerate() {
+                    ins.execute(params![m.id, w.wp, k as i64, f])?;
+                }
+            }
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------------------------
 // Validation against the XML of the same session
+
 
 /// Alignment key: lowercase surname, letters only.
 fn name_key(s: Option<&str>) -> String {
@@ -728,7 +808,193 @@ fn print_score(label: &str, s: &Score, sessions: &[(u32, Score)]) {
     );
 }
 
+fn toc_party(p: &str) -> &str {
+    if matches!(p, "CDU" | "CSU") { "CDU/CSU" } else { p }
+}
+
+/// MPs (surname key, party) taking turns in the parsed speeches: main speakers and (with
+/// `others`) Zwischenfragen.
+fn parsed_mps(p: &Protocol, others: bool) -> std::collections::HashSet<(String, String)> {
+    let mut out = std::collections::HashSet::new();
+    for s in &p.speeches {
+        if !others {
+            if let Some(f) = opt(&s.speaker.fraktion) {
+                out.insert((name_key(opt(&s.speaker.nachname)), toc_party(f).to_string()));
+            }
+            continue;
+        }
+        let sps = std::iter::once(&s.speaker).chain(s.segments.iter().filter_map(|g| match &g.speaker {
+            xmlparse::SegmentSpeaker::Other(o) => Some(o),
+            _ => None,
+        }));
+        for sp in sps {
+            if let Some(f) = opt(&sp.fraktion) {
+                out.insert((name_key(opt(&sp.nachname)), toc_party(f).to_string()));
+            }
+        }
+    }
+    out
+}
+
+struct TocResult {
+    name: String,
+    session: u32,
+    toc: usize,
+    found: usize,
+    parsed: usize,
+    in_toc: usize,
+    speeches: usize,
+    words: usize,
+    missed: Vec<(String, String)>,
+}
+
+impl TocResult {
+    fn recall(&self) -> f64 {
+        self.found as f64 / self.toc.max(1) as f64
+    }
+}
+
+/// `validate-text` for WPs without XML: ToC cross-check. Recall proxy = share of the MPs listed
+/// in a session's table of contents that occur as turn heads; precision proxy = share of parsed
+/// MP heads listed in the ToC (the ToC omits some short turns, so this is a lower bound).
+fn validate_toc(wp: u16, docs: &[(String, oldtext::ArchiveDoc)], o: &ValidateOptions) -> Result<()> {
+    let t0 = Instant::now();
+    let results: Vec<Result<(Vec<TocResult>, TextStats)>> = docs
+        .par_iter()
+        .map(|(name, d)| {
+            let (ps, st) =
+                oldtext::parse_text_protocol_stats(wp, &d.text, &d.nr, &d.date).with_context(|| name.clone())?;
+            if o.dump {
+                let mut s = format!("== {name}\n");
+                for sp in ps.iter().flat_map(|p| &p.speeches) {
+                    s.push_str(&speech_line(sp));
+                    s.push('\n');
+                }
+                print!("{s}");
+            }
+            for sp in ps.iter().flat_map(|p| &p.speeches).filter(|s| o.show.contains(&s.rede_id)) {
+                println!("== {}\n{}\n-- comments: {:?}\n", speech_line(sp), sp.main_text(), sp.comments);
+            }
+            // Per file: a file with two sessions has one joint ToC.
+            let toc: std::collections::HashSet<(String, String)> = st
+                .toc
+                .iter()
+                .flat_map(|(_, v)| v.iter().map(|(n, pa)| (name_key(Some(n)), toc_party(pa).to_string())))
+                .collect();
+            let all: std::collections::HashSet<_> = ps.iter().flat_map(|p| parsed_mps(p, true)).collect();
+            let main: std::collections::HashSet<_> = ps.iter().flat_map(|p| parsed_mps(p, false)).collect();
+            let missed: Vec<_> = toc.iter().filter(|k| !all.contains(*k)).cloned().collect();
+            if o.verbose && toc.len() >= 3 {
+                let extra: Vec<_> = main.iter().filter(|k| !toc.contains(*k)).collect();
+                if !extra.is_empty() {
+                    println!("{name}: main speakers not in ToC: {extra:?}");
+                }
+            }
+            let out = vec![TocResult {
+                name: name.clone(),
+                session: ps.first().map(|p| p.session).unwrap_or(0),
+                toc: toc.len(),
+                found: toc.len() - missed.len(),
+                parsed: main.len(),
+                in_toc: main.iter().filter(|k| toc.contains(*k)).count(),
+                speeches: ps.iter().map(|p| p.speeches.len()).sum(),
+                words: ps.iter().flat_map(|p| &p.speeches).map(|s| n_words(&s.main_text())).sum(),
+                missed,
+            }];
+            Ok((out, st))
+        })
+        .collect();
+    let mut rs = Vec::new();
+    let mut stats = TextStats::default();
+    let mut failed = 0;
+    for r in results {
+        match r {
+            Ok((r, st)) => {
+                stats.merge(&st);
+                rs.extend(r);
+            }
+            Err(e) => {
+                failed += 1;
+                eprintln!("failed: {e:#}")
+            }
+        }
+    }
+    rs.sort_by_key(|r| r.session);
+    let sum = |f: fn(&TocResult) -> usize| rs.iter().map(f).sum::<usize>();
+    let (toc, found, parsed, in_toc) = (sum(|r| r.toc), sum(|r| r.found), sum(|r| r.parsed), sum(|r| r.in_toc));
+    let with_toc: Vec<&TocResult> = rs.iter().filter(|r| r.toc >= 3).collect();
+    let mut rec: Vec<f64> = with_toc.iter().map(|r| r.recall()).collect();
+    rec.sort_by(f64::total_cmp);
+    let mut prec: Vec<f64> =
+        with_toc.iter().filter(|r| r.parsed > 0).map(|r| r.in_toc as f64 / r.parsed as f64).collect();
+    prec.sort_by(f64::total_cmp);
+    println!(
+        "WP {wp}: {} files ({failed} failed), {} parsed, {} speeches, in {:.2}s",
+        docs.len(),
+        rs.len(),
+        sum(|r| r.speeches),
+        t0.elapsed().as_secs_f64()
+    );
+    println!(
+        "ToC cross-check (files with >= 3 ToC MPs: {}): recall {:.4} (file median {:.3}, q10 {:.3}); precision proxy (main speakers in ToC) {:.4} (median {:.3})",
+        with_toc.len(),
+        found as f64 / toc.max(1) as f64,
+        quantile(&rec, 0.5),
+        quantile(&rec, 0.1),
+        in_toc as f64 / parsed.max(1) as f64,
+        quantile(&prec, 0.5),
+    );
+    let mut sp: Vec<f64> = rs.iter().map(|r| r.speeches as f64).collect();
+    sp.sort_by(f64::total_cmp);
+    let mut wd: Vec<f64> = rs.iter().map(|r| r.words as f64).collect();
+    wd.sort_by(f64::total_cmp);
+    println!(
+        "speeches/file median {:.0} (q10 {:.0}, q90 {:.0}); words/file median {:.0} (q10 {:.0}, q90 {:.0}); files without speeches: {}",
+        quantile(&sp, 0.5),
+        quantile(&sp, 0.1),
+        quantile(&sp, 0.9),
+        quantile(&wd, 0.5),
+        quantile(&wd, 0.1),
+        quantile(&wd, 0.9),
+        rs.iter().filter(|r| r.speeches == 0).count()
+    );
+    println!("missing Beginn: {}, missing Schluss: {}", stats.missing_beginn, stats.missing_schluss);
+    if !stats.unknown_parties.is_empty() {
+        let mut v: Vec<_> = stats.unknown_parties.iter().collect();
+        v.sort_by(|a, b| b.1.cmp(a.1));
+        println!("unknown party labels in heads: {:?}", &v[..v.len().min(25)]);
+    }
+    let mut worst = with_toc.clone();
+    worst.sort_by(|a, b| a.recall().total_cmp(&b.recall()));
+    println!("worst files by ToC recall (found/toc, parsed main MPs, speeches):");
+    for r in worst.iter().take(o.worst) {
+        println!(
+            "  {} (session {}): {}/{}  {}  {}  missed {:?}",
+            r.name,
+            r.session,
+            r.found,
+            r.toc,
+            r.parsed,
+            r.speeches,
+            &r.missed[..r.missed.len().min(6)]
+        );
+    }
+    if o.verbose {
+        let mut missed: std::collections::BTreeMap<String, usize> = Default::default();
+        for r in &rs {
+            for (n, p) in &r.missed {
+                *missed.entry(format!("{n} ({p})")).or_default() += 1;
+            }
+        }
+        let mut v: Vec<_> = missed.into_iter().collect();
+        v.sort_by(|a, b| b.1.cmp(&a.1));
+        println!("most often missed ToC MPs: {:?}", &v[..v.len().min(40)]);
+    }
+    Ok(())
+}
+
 /// `validate-text`: parse the text archive of a WP that also has XML and compare per session.
+/// For WPs without XML: ToC cross-check (`validate_toc`).
 pub fn validate(data_dir: &Path, wp: u16, o: &ValidateOptions) -> Result<()> {
     let path = archive_path(data_dir, wp);
     let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
@@ -745,6 +1011,9 @@ pub fn validate(data_dir: &Path, wp: u16, o: &ValidateOptions) -> Result<()> {
         .collect();
     if docs.is_empty() {
         bail!("no session documents in {}", path.display());
+    }
+    if wp < FIRST_XML_WP {
+        return validate_toc(wp, &docs, o);
     }
     let results: Vec<Result<(Vec<SessionResult>, TextStats)>> = docs
         .par_iter()
@@ -887,5 +1156,60 @@ mod tests {
 <sitzungsverlauf><tagesordnungspunkt><p klasse="redner"><redner><name><nachname>de Maiziere</nachname></name></redner>x</p>
 <rede id="1"><p klasse="redner"><redner><name><nachname>A</nachname></name></redner></p></rede></tagesordnungspunkt></sitzungsverlauf></dbtplenarprotokoll>"#;
         assert_eq!(xml_entries(xml), vec![XEntry::Loose("maiziere".into()), XEntry::Rede]);
+    }
+
+    /// Effect of the orthography/OCR normalization (`text::normalized_words`) on MTLD:
+    /// `BTVOCAB_DATA=data NORM_WP=10 cargo test --release -- --ignored normalization_effect --nocapture`
+    #[test]
+    #[ignore]
+    fn normalization_effect() {
+        use crate::text::{Stemmer, normalized_words, words};
+        let dir = PathBuf::from(std::env::var("BTVOCAB_DATA").unwrap_or_else(|_| "data".into()));
+        let wp: u16 = std::env::var("NORM_WP").ok().and_then(|s| s.parse().ok()).unwrap_or(10);
+        let Ok(conn) = Connection::open(dir.join("btvocab.sqlite")) else { return };
+        let mut st = conn
+            .prepare(
+                "SELECT text FROM speech WHERE source = 'bt-text' AND wahlperiode = ?1
+                 AND length(text) > 1500 AND (role_kind IS NULL OR role_kind = 'regierung')
+                 ORDER BY id LIMIT 3000",
+            )
+            .unwrap();
+        let texts: Vec<String> = st.query_map([wp], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        let stem = Stemmer::new();
+        let (mut a, mut b, mut diffs) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut n_tok, mut n_changed, mut ty_a, mut ty_b) = (0usize, 0usize, 0usize, 0usize);
+        for t in &texts {
+            let w0: Vec<String> = words(t).into_iter().map(String::from).collect();
+            let w1 = normalized_words(t);
+            n_tok += w0.len();
+            if w0.len() == w1.len() {
+                n_changed += w0.iter().zip(&w1).filter(|(x, y)| x != y).count();
+            }
+            let s0: Vec<String> = w0.iter().map(|w| stem.stem(w)).collect();
+            let s1: Vec<String> = w1.iter().map(|w| stem.stem(w)).collect();
+            ty_a += s0.iter().collect::<std::collections::HashSet<_>>().len();
+            ty_b += s1.iter().collect::<std::collections::HashSet<_>>().len();
+            if let (Some(x), Some(y)) = (crate::metrics::mtld(&s0), crate::metrics::mtld(&s1)) {
+                a.push(x);
+                b.push(y);
+                diffs.push(y - x);
+            }
+        }
+        let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len().max(1) as f64;
+        diffs.sort_by(f64::total_cmp);
+        println!(
+            "WP {wp}: {} speeches, {n_tok} tokens, {n_changed} changed ({:.3}%); types per speech {:.2} -> {:.2}; \
+             MTLD mean {:.2} -> {:.2} (diff mean {:+.3}, median {:+.3}, q05 {:+.3}, q95 {:+.3})",
+            texts.len(),
+            100.0 * n_changed as f64 / n_tok.max(1) as f64,
+            ty_a as f64 / texts.len().max(1) as f64,
+            ty_b as f64 / texts.len().max(1) as f64,
+            mean(&a),
+            mean(&b),
+            mean(&diffs),
+            quantile(&diffs, 0.5),
+            quantile(&diffs, 0.05),
+            quantile(&diffs, 0.95),
+        );
     }
 }

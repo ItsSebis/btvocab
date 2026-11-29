@@ -14,6 +14,7 @@ mod metrics;
 mod oldtext;
 mod parse;
 mod report;
+mod stammdaten;
 mod stats;
 mod style;
 mod text;
@@ -54,6 +55,9 @@ enum Command {
         /// Download whole-WP archives (ppNN.zip) instead, for older WPs (e.g. --archive --wahlperiode 1-18).
         #[arg(long)]
         archive: bool,
+        /// Download the MdB-Stammdaten (speaker ids for the text archives) into <data-dir>/stammdaten.
+        #[arg(long)]
+        stammdaten: bool,
     },
     /// Parse downloaded official XML (WP 18+) into speeches, comments and quotes (incremental).
     /// With --archive: parse the plain-text archives ppNN.zip (WP 1-17) instead (source 'bt-text').
@@ -197,8 +201,13 @@ fn main() -> Result<()> {
             force,
             jobs,
             archive,
+            stammdaten,
         } => {
+            if stammdaten {
+                return stammdaten::fetch(&cli.data_dir, force);
+            }
             let wps = parse_wp_list(&wahlperiode)?;
+
             if archive {
                 return fetch::fetch_archives(&cli.data_dir, &wps, force);
             }
