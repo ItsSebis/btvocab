@@ -93,23 +93,60 @@ populism dictionary (e.g. Gründl 2022) — same pipeline.
 - **Fact density**: checkable factual claims per 1,000 tokens per party × WP (from the Tier B
   extraction), and the mix of claim types. Neutral and interesting by itself.
 
-## 3. Cost estimate (rough, WP 18–21, ~86k speeches, ~51M words ≈ 70M input tokens)
+## 3. Budget estimates
 
-Prices from the current Claude model table ($/1M tokens, input/output): Claude Opus 5.5 $4/$20
-(default), Claude Haiku 5.5 $0.10/$0.50. Message Batches API: 50% off, results within 24 h.
+### Corpus size (measured 2026-11-29)
+| Scope | Speeches | Words (speech text) | ≈ LLM input tokens |
+|---|---|---|---|
+| WP 18–21 (2013–today, XML) | 86k | 46.6M | ≈ 65M |
+| WP 1–17 (1949–2013, text archives) | ≈ 0.6–0.8M (est.) | ≈ 150–180M (est.: 239M archive words × 63–75 % speech share) | ≈ 210–250M |
+| Ongoing (WP 20 rate) | ≈ 650 / month | ≈ 0.32M / month | ≈ 0.45M / month |
 
-| Job | Input | Output | Opus 5.5 (batch) | Haiku 5.5 (batch) |
-|---|---|---|---|---|
-| Topic coding of unique agenda titles (~5k) | ~1M | ~0.1M | ~$3 | < $0.10 |
-| Emotion validation sample (2k sentences) | ~0.3M | ~0.1M | ~$2 | < $0.05 |
-| Emotion classification, full corpus (sentence level) | ~70M | ~10M | ~$240 | ~$6 |
-| Claim extraction, full corpus | ~70M | ~15M | ~$290 | ~$7 |
+Assumptions: ≈ 1.4 tokens per German word (verify with the token-counting endpoint in the pilot);
++20 % input overhead for instructions (mostly cacheable); output ≈ 15 % of input for emotion labels,
+≈ 20 % for claim extraction (structured JSON). Prices: current Claude rates, Message Batches API
+(50 % off, results within 24 h): **Claude Opus 5.5 $2 / $10** per 1M input/output tokens in batch
+(default model), **Claude Haiku 5.5 $0.05 / $0.25** in batch. All figures are **estimates ± 50 %**
+until the pilot has measured real token counts and output lengths.
 
-Estimates only — measure on a 500-speech pilot first (token counting endpoint), compare
-Opus vs Haiku quality against the human-labelled sample, then decide. Incremental runs only
-process new speeches (same pattern as `metrics`), so ongoing cost is small.
-Integration: raw HTTP from Rust via `ureq` (there is no official Rust SDK), API key from the
-environment, results cached in SQLite keyed by speech id + prompt version.
+### LLM API costs (batch)
+| Job | Scope | Opus 5.5 | Haiku 5.5 |
+|---|---|---|---|
+| Pilot: 500 speeches, emotion + claims, real-time | — | ≈ $5 | < $0.20 |
+| Topic coding of agenda titles (≈ 10k / ≈ 40k titles) | WP 18–21 / WP 1–17 | ≈ $11 / ≈ $45 | < $0.50 / ≈ $1 |
+| Emotion classification (sentence level) | WP 18–21 | ≈ $260 | ≈ $7 |
+| Emotion classification | WP 1–17 | ≈ $900 | ≈ $23 |
+| Claim extraction (checkable claims, fact density) | WP 18–21 | ≈ $290 | ≈ $7 |
+| Claim extraction | WP 1–17 | ≈ $1,000 | ≈ $25 |
+| Tier B: map ≈ 20k statistical claims to official series | WP 18–21 | ≈ $140 | ≈ $4 |
+| Tier A: match fact-checks to speeches (few thousand candidates) | all | ≈ $10 | < $1 |
+| **Ongoing per month** (new speeches: emotion + claims + mapping) | — | **≈ $4–6** | **≈ $0.15** |
+
+Scenario totals (one-off backfill + first year of updates):
+- **Minimal** (ed8 dictionary only, no LLM): **$0**.
+- **WP 18–21 with Haiku 5.5** (topic coding, emotion, claims, Tier A/B mapping): **≈ $20 + ≈ $2/year**.
+- **WP 18–21 with Opus 5.5**: **≈ $710 + ≈ $60/year**.
+- **Full 1949–today with Haiku 5.5**: **≈ $70 + ≈ $2/year**; with Opus 5.5: **≈ $2,650 + ≈ $60/year**.
+- Mixed (recommended to evaluate in the pilot): Opus 5.5 for the small, judgment-heavy jobs
+  (topic coding, Tier A/B mapping: ≈ $200), the cheaper model for bulk labelling if the pilot shows
+  equal quality (≈ $15–50) — decision based on agreement with the human-labelled sample.
+
+Other API costs: Google Fact Check Tools API — free with an API key; official statistics APIs
+(Destatis GENESIS, BA, Eurostat) — free (GENESIS needs a free account for larger queries). Web
+search inside LLM calls (Tier C triage only) is billed per search on top of tokens — avoid or cap it.
+
+### Human time (the real cost of fact-checking)
+| Task | Volume | Effort |
+|---|---|---|
+| Label emotion validation sample | 200 sentences | ≈ 3–4 h |
+| Review Tier A matches | ≈ 100–300 | ≈ 5–10 h |
+| Review Tier B statistical verdicts — all | ≈ 20k claims × 2 min | ≈ 650 h (not realistic) |
+| Review Tier B — quality sample only | 1,000 claims | ≈ 35 h → publish aggregate accuracy, show only reviewed claims individually |
+| Correction requests after publishing | ongoing | budget a few hours / month |
+
+### Compute / hosting
+Everything except LLM calls runs locally in minutes (parsing, dictionaries, aggregation); the
+website stays static on the ZimaBoard — no added hosting cost.
 
 ## 4. Milestones
 1. ed8 dictionary emotions + website page (free, no API key).

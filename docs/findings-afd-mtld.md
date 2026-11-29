@@ -1,0 +1,65 @@
+# Why does the AfD score so high on lexical diversity (MTLD)?
+
+Analysis 2026-11-29 on official XML speeches, WP 19–21, MPs only (no government speeches), no
+leaked chair text. Scripts were ad-hoc (Python over `data/btvocab.sqlite`); numbers below are
+reproducible with the queries described.
+
+## Short answer
+
+The AfD's high MTLD is **real and robust**, but it measures a **register**, not "a richer vocabulary"
+in an educational sense: a confrontational outsider-opposition style that uses fewer function words,
+far fewer "wir"-constructions, more evaluative coinages and rhetorical devices. **DIE LINKE shows
+almost the same profile** (+1.8 MTLD apart on the same agenda items), so it is not a far-right
+peculiarity but a style shared by both parties at the poles that have never governed federally.
+MTLD rewards variation of any kind, including invented pejorative compounds.
+
+## What it is *not*
+
+| Explanation | Test | Result |
+|---|---|---|
+| Speech length (MTLD is mildly length-dependent) | MTLD by length bin | AfD/Linke lead in **every** bin ≥ 200 tokens (e.g. 400–600: AfD 122.2, Linke 118.5, FDP 110.3, CDU/CSU 107.3, Grüne 107.8, SPD 105.5); only very short speeches (< 200 tokens: questions, interventions) show no gap |
+| Topic mix (AfD speaks on different topics) | Paired difference within the same agenda item (≈ 4,500 shared items) | AfD − CDU/CSU **+15.4 ± 0.8**, − SPD +17.0, − Grüne +14.2, − FDP +12.2, − Linke +1.8 ± 1.0 |
+| A few outlier speakers | Distribution of speaker means (≥ 10 speeches) | 64 % of AfD speakers above 115 (Linke 55 %, FDP 30 %, CDU/CSU 30 %, Grüne 26 %, SPD 21 %); median AfD speaker 122.1 vs 104–109 for SPD/Union/Grüne/FDP |
+| Government role (ministers' speeches) | MPs-only population | Unchanged (government speeches already excluded here) |
+| Less repetition of the bill's technical terms | Share of the speech's top-5 content words; reuse of agenda-title word stems | **No difference** (top-5: 8.2–8.6 % for all; title stems 5.3–5.8 % for all) — hypothesis falsified |
+
+## What drives it (speeches of 400–900 tokens, 1,500 random per party)
+
+| Feature | AfD | Linke | CDU/CSU | SPD | Grüne | FDP |
+|---|---|---|---|---|---|---|
+| Function-word share % | **49.5** | 50.6 | 51.8 | 52.0 | 52.0 | 51.6 |
+| "wir/uns/unser*" per 1,000 words | **17.3** | 15.5 | 29.1 | 30.9 | 25.6 | 27.0 |
+| "Sie/Ihnen/Ihr*" (direct address) per 1,000 | **16.8** | 14.4 | 12.5 | 9.6 | 14.5 | 12.4 |
+| Rare words (pooled freq ≤ 3) % | **3.35** | 2.61 | 2.31 | 2.25 | 2.26 | 2.23 |
+| "!" per 1,000 words | **6.8** | 6.4 | 4.9 | 5.2 | 5.8 | 5.1 |
+| "?" per 1,000 words | **3.7** | 3.2 | 2.2 | 1.9 | 2.6 | 2.3 |
+| Scare quotes „…“ per 1,000 | **3.1** | 2.1 | 2.1 | 1.8 | 2.0 | 1.8 |
+| Courtesy formulas per 1,000 | 5.6 | 6.0 | 6.2 | 6.5 | 6.0 | 7.0 |
+| Long words (≥ 15 letters) % | 3.6 | 3.6 | 3.6 | 3.4 | 3.5 | 3.5 |
+
+1. **Fewer function words and far fewer "wir"-constructions.** Parties in or close to government
+   narrate their own action ("Wir haben … wir werden … unsere Koalition"), which repeats the same
+   pronouns and auxiliaries — exactly what lowers type–token-based measures. AfD and Linke speak
+   *about* and *to* others ("Sie", "die Regierung", "die Bürger").
+2. **More rare words — mostly evaluative coinages.** Random AfD hapaxes: *Windradmonster,
+   Offshoreschnitzel, falschgrüne, herbeifabuliertes, wahrheitsministerialen, dreisterweise,
+   obrigkeitshörigen, Ersatzmigration*. Linke: *Reichenghettos, Golfdiktatur, Marktgläubigkeit,
+   Sparlogik, Konzernsubventionen*. SPD rare words are mostly technical compounds from legislation
+   (*Immobilienwertermittlungsverordnung, Trassenentgeltanstiegs*). Ad-hoc compounding is productive
+   in German, so polemic word-creation directly raises the type count.
+3. **Rhetorical register**: more questions, exclamations and scare quotes — a confrontational,
+   performative style that draws vocabulary from many domains instead of the policy detail.
+4. **Opposition status alone explains only a little**: Grüne and FDP were in opposition in WP 19 and
+   scored higher then than in government in WP 20 (≈ +4), far less than the AfD/Linke gap (≈ +15).
+   The decisive factor looks like *constructive* (engaging with the bill's detail, coalition-ready)
+   vs. *fundamental* opposition register.
+
+## Implications for the website and for interpretation
+
+- Present MTLD as **"Abwechslung im Wortgebrauch"**, not as vocabulary *quality*; explicitly note
+  that polemic coinages and fewer "wir"-sentences raise it.
+- Add a short explainer on the metrics page linking to these findings (proposed section
+  "Warum liegen AfD und Linke vorn?"), with the within-agenda-item comparison as the fair view.
+- Candidate new metrics making the mechanism visible: function-word share, "wir" vs "Sie" rate,
+  rare-word share, rhetorical-question rate — cheap (no LLM) and complementary to the emotion plan.
+- Open question (not testable with current data): share of read-out prepared text vs free speech.

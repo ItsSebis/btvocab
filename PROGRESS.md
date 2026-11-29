@@ -51,6 +51,12 @@ Plan: see PLAN.md. Data notes: docs/zenodo-cpp-bt.md.
 ## Fact-check / emotion (user request 2026-11-29) — PLAN ONLY
 - [x] docs/factcheck-emotion.md: emotion via ed8 dictionary (+LLM validation), topic×emotion via CAP coding of agenda titles; fact-checking only as per-claim evidence (Tier A existing fact-checks, Tier B statistics + human review, Tier C triage only), fact density; NO honesty ranking (told user why). Cost table (Opus 5.5 default vs Haiku 5.5, batch). Decisions pending from user (publish verdicts? budget/model? API keys).
 
+## 2026-11-29 (later)
+- Pushed to GitHub (user: old commit authors don't matter). Push after each milestone from now on.
+- [x] docs/findings-afd-mtld.md: AfD MTLD lead robust to length, topic (within-TOP +12..+17), speakers; mechanism = fewer function words, far fewer "wir", more evaluative coinages/rare words, rhetorical register; Linke same profile. Proposed website explainer + new cheap metrics (function-word share, wir/Sie rate, rare words, rhetorical questions) — not yet implemented.
+- [x] Budget estimates in docs/factcheck-emotion.md §3 (measured corpus sizes; scenarios $0 / ≈$20 Haiku / ≈$710 Opus for WP 18–21; full corpus ≈$70 / ≈$2,650; human review is the real cost). User: plan only for now; Anthropic API key "soon".
+- [ ] Segmenter milestone 1 (WP 14–18 + validate-text): delegated (default-model agent, worktree `worktree-agent-*`); if lost, redo from docs/historical.md
+
 ## Next
 - [ ] Historical WP 1–17: implement docs/historical.md plan (oldtext.rs segmenter, validate on WP 18 archive text vs WP 18 XML)
 - [ ] Historical WPs 1–17: plan in docs/historical.md (structured XML exists for WP 18 on dserver → fetched, 245 protocols). Archives pp01–pp18 downloaded (data/raw/archive, 582 MB). Old notes: `fetch --archive` downloads pp01..pp18.zip from opendata list (`https://www.bundestag.de/ajax/filterlist/de/services/opendata/488214-488214?limit=50&noFilterSet=true`, hrefs `resource/blob/<id>/ppNN.zip`); old format = plain text in one tag → needs text-based speaker segmentation (Zenodo has WP18 speeches; WP1–17 only full protocols). Plan the parser as a second `ProtocolSource`.
