@@ -23,6 +23,8 @@ if [[ "$HASH" == "$LAST" && "${FORCE:-0}" != 1 ]]; then
   log "site unchanged ($HASH) — nothing to push"; exit 0
 fi
 
+# Without the buildx plugin, Docker 29 needs the (deprecated but working) legacy builder.
+docker buildx version >/dev/null 2>&1 || export DOCKER_BUILDKIT=0
 TAG=$(date -u +%Y%m%d-%H%M)
 log "docker build $IMAGE:$TAG"
 docker build -q -f deploy/Dockerfile -t "$IMAGE:latest" -t "$IMAGE:$TAG" .
