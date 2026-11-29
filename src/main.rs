@@ -276,6 +276,7 @@ fn llm_client(data_dir: &std::path::Path, min_interval: f64, reasoning: &str) ->
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    llm::set_data_dir(&cli.data_dir);
     match cli.command {
         Command::Fetch {
             wahlperiode,

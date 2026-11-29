@@ -25,8 +25,28 @@ const DEFAULT_BASE: &str = "https://openrouter.ai/api/v1";
 const KEY_FILE: &str = "openrouter_api_key.txt";
 const MAX_BODY: u64 = 16 * 1024 * 1024;
 
+static DATA_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+const MODEL_FILE: &str = "llm_model.txt";
+
+/// Called once by `main` so the default model can be read from `<data-dir>/llm_model.txt`.
+pub fn set_data_dir(dir: &Path) {
+    let _ = DATA_DIR.set(dir.to_path_buf());
+}
+
+/// The model whose labels are used and published: env `BTVOCAB_LLM_MODEL`, else
+/// `<data-dir>/llm_model.txt`, else the free Nemotron default.
 pub fn default_model() -> String {
-    std::env::var("BTVOCAB_LLM_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_string())
+    if let Ok(m) = std::env::var("BTVOCAB_LLM_MODEL")
+        && !m.trim().is_empty()
+    {
+        return m.trim().to_string();
+    }
+    DATA_DIR
+        .get()
+        .and_then(|d| std::fs::read_to_string(d.join(MODEL_FILE)).ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT_MODEL.to_string())
 }
 
 #[derive(Debug, Clone)]
