@@ -4,6 +4,7 @@
 
 mod db;
 mod metrics;
+mod stats;
 mod text;
 mod zenodo;
 

@@ -85,23 +85,38 @@ pub fn sentences(text: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Heuristic German syllable count: number of maximal vowel runs
-/// (a e i o u ä ö ü y), minimum 1 if the word has a letter, else 0.
-///
-/// Limitation: hiatus is undercounted ("Abgeordnete" -> 4, real 5).
+/// Heuristic German syllable count (vowel nuclei with diphthong handling, see body),
+/// minimum 1 if the word has a letter, else 0.
+/// Limitation: "ie" is always one nucleus ("Familie" -> 3, real 4).
 pub fn syllables(word: &str) -> usize {
-    let mut count = 0;
-    let mut in_vowel = false;
-    let mut has_letter = false;
-    for c in word.chars().flat_map(char::to_lowercase) {
-        has_letter |= c.is_alphabetic();
-        let v = matches!(c, 'a' | 'e' | 'i' | 'o' | 'u' | 'ä' | 'ö' | 'ü' | 'y');
-        if v && !in_vowel {
-            count += 1;
-        }
-        in_vowel = v;
+    // Within a vowel run, diphthongs/long-vowel digraphs count as one nucleus
+    // (matched greedily left to right); any other vowel starts a new syllable, so hiatus
+    // like "Steu-er", "Bau-er", "Abge-ord-nete", "The-a-ter" is counted correctly.
+    // "u" after "q" is a consonant ("Quote").
+    const DIGRAPHS: &[[char; 2]] = &[
+        ['a', 'i'], ['a', 'u'], ['ä', 'u'], ['e', 'i'], ['e', 'u'], ['i', 'e'],
+        ['a', 'a'], ['e', 'e'], ['o', 'o'], ['a', 'y'], ['e', 'y'],
+    ];
+    let is_vowel = |c: char| matches!(c, 'a' | 'e' | 'i' | 'o' | 'u' | 'ä' | 'ö' | 'ü' | 'y');
+    let chars: Vec<char> = word.chars().flat_map(char::to_lowercase).collect();
+    if !chars.iter().any(|c| c.is_alphabetic()) {
+        return 0;
     }
-    if has_letter { count.max(1) } else { 0 }
+    let mut count = 0;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if !is_vowel(c) || (c == 'u' && i > 0 && chars[i - 1] == 'q') {
+            i += 1;
+            continue;
+        }
+        count += 1;
+        let digraph = chars
+            .get(i + 1)
+            .is_some_and(|&n| DIGRAPHS.contains(&[c, n]));
+        i += if digraph { 2 } else { 1 };
+    }
+    count.max(1)
 }
 
 /// German Snowball stemmer.
@@ -176,7 +191,15 @@ mod tests {
         assert_eq!(syllables("Bundestag"), 3);
         assert_eq!(syllables("Präsident"), 3);
         assert_eq!(syllables("Regierung"), 3);
-        assert_eq!(syllables("Abgeordnete"), 4); // known undercount (real: 5)
+        assert_eq!(syllables("Abgeordnete"), 5);
+        assert_eq!(syllables("Steuer"), 2);
+        assert_eq!(syllables("Bauern"), 2);
+        assert_eq!(syllables("Theater"), 3);
+        assert_eq!(syllables("Koalition"), 5);
+        assert_eq!(syllables("Quote"), 2);
+        assert_eq!(syllables("Europa"), 3);
+        assert_eq!(syllables("Bürgerinnen"), 4);
+        assert_eq!(syllables("Familie"), 3); // known undercount (real: Fa-mi-li-e = 4)
         assert_eq!(syllables("Strpf"), 1);
         assert_eq!(syllables(""), 0);
         assert_eq!(syllables("2024"), 0);
