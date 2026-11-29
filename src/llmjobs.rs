@@ -2,7 +2,7 @@
 //!
 //! Tasks (results in `llm_label`, keyed by task, item, model and prompt version, so several
 //! models can label the same items side by side):
-//! - `topic`: agenda-item titles (XML, WP 18+) → one major topic of the Comparative Agendas
+//! - `topic`: agenda-item titles (XML WP 18+, text protocols WP 1–17) → one major topic of the Comparative Agendas
 //!   Project (CAP), 25 titles per request.
 //! - `emotion`: a fixed, stratified sample of sentences (table `emo_sample`) → the ed8 emotions
 //!   they express; validates the dictionary (`emotion.rs`) against the model, 20 per request.
@@ -134,7 +134,7 @@ pub fn title_id(title: &str) -> String {
 pub fn topic_items(conn: &Connection) -> Result<Vec<Item>> {
     let mut stmt = conn.prepare(
         "SELECT top_title, COUNT(*) n FROM speech
-         WHERE source = 'bt-xml' AND top_title IS NOT NULL AND TRIM(top_title) <> ''
+         WHERE source IN ('bt-xml', 'bt-text') AND top_title IS NOT NULL AND TRIM(top_title) <> ''
          GROUP BY top_title ORDER BY n DESC, top_title",
     )?;
     let mut seen = HashSet::new();
@@ -633,7 +633,7 @@ pub fn topic_emotion(conn: &Connection, model: &str, wps: &[u16], iters: usize) 
                 e.emo_negative, e.emo_positive
          FROM speech s JOIN metrics m ON m.speech_id = s.id
               JOIN metrics_emotion e ON e.speech_id = s.id AND e.version = {}
-         WHERE {} AND s.source = 'bt-xml' AND s.party <> 'fraktionslos'",
+         WHERE {} AND s.source IN ('bt-xml', 'bt-text') AND s.party <> 'fraktionslos'",
         emotion::EMOTION_VERSION,
         population_where(&o)
     );
@@ -887,12 +887,12 @@ fn workloads(conn: &Connection, task: Task) -> Result<Vec<(String, f64)>> {
         Task::Topic => {
             let total = topic_items(conn)?.len() as f64;
             let recent: f64 = conn.query_row(
-                "SELECT COUNT(DISTINCT top_title) FROM speech WHERE source = 'bt-xml' AND date > ?1",
+                "SELECT COUNT(DISTINCT top_title) FROM speech WHERE source IN ('bt-xml', 'bt-text') AND date > ?1",
                 [&year_ago],
                 |r| r.get::<_, i64>(0),
             )? as f64;
             vec![
-                (format!("all agenda titles WP 18–21 ({total:.0})"), total),
+                (format!("all agenda titles 1949–today ({total:.0})"), total),
                 (format!("updates: new titles per month (≈ {:.0})", recent / 12.0), recent / 12.0),
             ]
         }

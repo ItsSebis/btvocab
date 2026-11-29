@@ -558,7 +558,7 @@ async function pageTopics(v, params) {
   const cov = TE.coverage;
   const content = h('div');
   put(v, ...intro,
-    h('p', { class: 'note', text: `Themenzuordnung: ${fmt(cov.titles_labelled)} von ${fmt(cov.titles_total)} Tagesordnungspunkten (${pct(cov.speeches_labelled / Math.max(1, cov.speeches_total))} der Reden) wurden von einem Sprachmodell (${TE.model}) einem von 21 Politikfeldern des Comparative Agendas Project zugeordnet${cov.titles_labelled < cov.titles_total ? ' – die Zuordnung läuft noch, die Werte können sich ändern' : ''}. Tagesordnungspunkte ohne eigenes Thema (z. B. „Befragung der Bundesregierung“) fehlen. Nur Abgeordnete, Wahlperiode 18 an.` }),
+    h('p', { class: 'note', text: `Themenzuordnung: ${fmt(cov.titles_labelled)} von ${fmt(cov.titles_total)} Tagesordnungspunkten (${pct(cov.speeches_labelled / Math.max(1, cov.speeches_total))} der Reden) wurden von einem Sprachmodell (${TE.model}) einem von 21 Politikfeldern des Comparative Agendas Project zugeordnet${cov.titles_labelled < cov.titles_total ? ' – die Zuordnung läuft noch, die Werte können sich ändern' : ''}. Tagesordnungspunkte ohne eigenes Thema (z. B. „Befragung der Bundesregierung“) fehlen. Nur Abgeordnete. Vor 2013 stammen die Titel aus den Textprotokollen (für rund 80 % der Reden erkennbar).` }),
     h('div', { class: 'controls' }, radioChips('Wahlperiode', 'tewp', wps.map((w) => [w, `${w}.`]), st.wp, (x) => { st.wp = +x; writeParams('/emotionen', { wp: x }); build(); })),
     content);
   let draw = () => {};

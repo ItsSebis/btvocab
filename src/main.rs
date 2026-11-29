@@ -180,7 +180,7 @@ enum Command {
     /// Emotion by topic: ed8 emotion rates per party relative to the average speech on the same
     /// agenda topic (needs `llm topics`). Writes <data-dir>/topic_emotion.csv.
     TopicEmotion {
-        #[arg(long, default_value = "18-21")]
+        #[arg(long, default_value = "1-21")]
         wahlperiode: String,
         /// Topic labels of this model. Default: the default LLM model.
         #[arg(long)]

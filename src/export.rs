@@ -252,7 +252,7 @@ pub fn export(conn: &Connection, out: &Path, o: &ExportOptions) -> Result<()> {
 
     // topic_emotion.json — only once agenda topics have been labelled (`btvocab llm topics`).
     let model = crate::llm::default_model();
-    let te_wps: Vec<u16> = o.wahlperioden.iter().copied().filter(|w| *w >= 18).collect();
+    let te_wps: Vec<u16> = o.wahlperioden.clone();
     let te = crate::llmjobs::topic_emotion(conn, &model, &te_wps, o.bootstrap_iters)?;
     let (tj, tc) = (dir.join("topic_emotion.json"), dir.join("topic_emotion.csv"));
     if te.titles_labelled > 0 && !te_wps.is_empty() {
