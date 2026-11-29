@@ -24,6 +24,7 @@ Plan: see PLAN.md. Data notes: docs/zenodo-cpp-bt.md.
   - Sanity: MTLD mildly length-dependent (inverted U, median 95–110 across length bins); HD-D flat >200 tokens. Party gap (AfD/Linke ~120 vs SPD/Grüne/Union ~104) larger than length effect.
 
 ## In progress
+- [ ] `src/comments.rs` interjection parser: delegated to sonnet in worktree (branch `worktree-agent-*`; if session died: check `git branch --list 'worktree-agent-*'`, merge if tests pass, else redo; spec = Kind enum + Event{kind,parties,partial,whole_house,speaker,text}, canonical party labels)
 - [ ] Milestone 2: distinctive words per party (log-odds on lowercased word forms) → `data/distinctive_words.csv` + console top-N
 
 ## Next
