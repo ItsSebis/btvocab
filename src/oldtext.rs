@@ -140,7 +140,7 @@ impl TextStats {
 
 /// Bump when the segmentation output changes; `parse --archive` re-parses archives parsed with
 /// an older version.
-pub const SEGMENTER_VERSION: u32 = 2;
+pub const SEGMENTER_VERSION: u32 = 3;
 
 // ---------------------------------------------------------------------------------------------
 // Era-dependent layout
@@ -183,7 +183,8 @@ fn normalize_lines(raw: &str) -> Vec<String> {
             let mut s = String::with_capacity(l.len());
             for c in l.chars() {
                 match c {
-                    '\r' | '\u{ad}' | '\u{1}' => {}
+                    // bullets and boxes are OCR noise of the scans ("(Zuruf …) •")
+                    '\r' | '\u{ad}' | '\u{1}' | '•' | '■' | '▪' => {}
                     '\t' | '\u{a0}' | '\u{2009}' | '\u{202f}' => s.push(' '),
                     _ => s.push(c),
                 }
@@ -191,7 +192,27 @@ fn normalize_lines(raw: &str) -> Vec<String> {
             fix_punct_spacing(s.trim())
         })
         .flat_map(split_beginn)
-        .collect()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .fold(Vec::new(), |mut acc: Vec<String>, l| {
+            // "Die Sitzung wird um 10 Uhr 2 Minuten durch" / "den Präsidenten Dr. Köhler eröffnet."
+            if let Some(prev) = acc.last_mut() {
+                if sitzung_wird(prev) && !prev.contains("eröffnet") && l.contains("eröffnet") && l.len() < 120 {
+                    prev.push(' ');
+                    prev.push_str(&l);
+                    return acc;
+                }
+            }
+            acc.push(l);
+            acc
+        })
+}
+
+/// Start of the WP 1–2 opening formula "Die Sitzung wird um … eröffnet." (OCR: "I Die …",
+/// "Die -Sitzung").
+fn sitzung_wird(l: &str) -> bool {
+    let t = l.trim_start_matches(['I', '|', ' ']);
+    t.starts_with("Die") && t.find("Sitzung wird").is_some_and(|p| p < 8) && l.len() < 250
 }
 
 /// `(Beginn: 21.13 Uhr.)` → `Beginn: 21.13 Uhr`; `Beginn: 9.02 Uhr Vizepräsident Scheel: …` is
@@ -295,6 +316,11 @@ struct SessionSpan {
 }
 
 fn is_beginn(l: &str) -> bool {
+    // WP 1–2: "Die Sitzung wird um 14 Uhr 45 Minuten durch den Präsidenten Dr. Köhler eröffnet."
+    // (not "… wieder eröffnet" after a break)
+    if sitzung_wird(l) {
+        return l.contains("eröffnet") && !l.contains("wieder") && !l.contains("erneut");
+    }
     // "Begin:" is an OCR variant (5/24)
     let kw = if l.starts_with("Beginn") { "Beginn" } else { "Begin" };
     if !(l.len() < 40 && l.starts_with(kw)) {
@@ -329,6 +355,15 @@ fn session_number_before(lines: &[String], beginn: usize) -> Option<u32> {
 
 fn split_sessions(lines: &[String]) -> Vec<SessionSpan> {
     let mut beginns: Vec<usize> = lines.iter().enumerate().filter(|(_, l)| is_beginn(l)).map(|(i, _)| i).collect();
+    if beginns.is_empty() {
+        // No opening formula (1/1, the constituent session): the debate starts at the first
+        // chair turn head after the table of contents.
+        if let Some(i) = (0..lines.len()).find(|&i| {
+            !lines[i].contains(". . .") && matches!(detect_head(lines, i), Some((Head { kind: HeadKind::Chair(_), .. }, _, _)))
+        }) {
+            beginns.push(i.saturating_sub(1));
+        }
+    }
     // A repeated first page yields two `Beginn` lines close together: keep the later one.
     beginns.dedup_by(|later, earlier| {
         if *later - *earlier < 60 {
@@ -446,6 +481,15 @@ fn strip_page_noise(lines: &[String], layout: Layout) -> Vec<String> {
                 drop[j] = true;
             }
         }
+        // WP 1–2: page captions in parentheses, `(Arndgen)`, `(Präsident Dr. Köhler)`,
+        // `(Meyer [Westfalen])` — otherwise they would be taken for interjections.
+        for (j, l) in lines.iter().enumerate() {
+            if let Some(inner) = paren_caption(l) {
+                if is_caption(&inner) {
+                    drop[j] = true;
+                }
+            }
+        }
     }
     let mut out = Vec::with_capacity(lines.len());
     for (l, d) in lines.iter().zip(drop) {
@@ -478,6 +522,15 @@ const CAPTION_ROLES: &[&str] = &[
 
 /// A page-top running caption naming the current speaker: `Dr. Gregor Gysi`,
 /// `Bundeskanzlerin Dr. Angela Merkel`, `Präsident Dr. Norbert Lammert`.
+/// `(Meyer [Westfalen])` → `Meyer (Westfalen)`, for lines wholly in one pair of parentheses.
+fn paren_caption(l: &str) -> Option<String> {
+    let inner = l.strip_prefix('(')?.strip_suffix(')')?.trim();
+    if inner.len() > 80 || inner.contains(['(', ')', ':']) {
+        return None;
+    }
+    Some(inner.replace('[', "(").replace(']', ")"))
+}
+
 /// With `ort`, a trailing `(Ort)` group is allowed (`Müller (Berlin)`, WP 1–13 captions).
 fn caption_surname(l: &str, ort: bool) -> Option<&str> {
     let l = match split_last_group(l) {
@@ -791,6 +844,19 @@ const HEAD_PARTIES: &[(&str, &str)] = &[
     ("GB/BHE", "GB/BHE"),
     ("SSW", "SSW"),
     ("SRP", "SRP"),
+    // WP 1–2 groups and Fraktionen (kept under their historical label)
+    ("NR", "NR"), // Nationale Rechte (1949–50, then DRP)
+    ("BHE-DG", "BHE-DG"), // BHE–Deutsche Gemeinschaft (WP 1 group)
+    ("EHE-DG", "BHE-DG"),
+    ("DP/DPB", "DP/DPB"), // Deutsche Partei / Deutsche Partei Bayern (1951–53)
+    ("DPB", "DP/DPB"),
+    ("DA", "DA"), // Demokratische Arbeitsgemeinschaft (FDP split 1956, then FVP)
+    ("COU", "CDU"),
+    ("KP", "KPD"),
+    ("BG/BHE", "GB/BHE"),
+    ("GB/BHF", "GB/BHE"),
+    ("GH/BHE", "GB/BHE"),
+    ("GBBHE", "GB/BHE"),
     // OCR variants seen in WP 1–13 heads
     ("EDP", "FDP"),
     ("SF'D", "SPD"),
@@ -816,7 +882,10 @@ pub fn head_party(raw: &str) -> Option<&'static str> {
         .or_else(|| find(k.trim_end_matches('.')))
         // Berlin members and guests/Hospitanten of a Fraktion (WP 1–10): `SPD-Gast`, `FDP-Hosp.`
         .or_else(|| {
-            ["GAST", "HOSP.", "HOSP", "HOSPITANT"].iter().find_map(|suf| k.strip_suffix(suf)).and_then(find)
+            ["GAST", "HOSP.", "HOSP", "HOSPITANT"]
+                .iter()
+                .find_map(|suf| k.strip_suffix(suf).or_else(|| k.strip_prefix(suf)))
+                .and_then(find)
         })
 }
 
@@ -1064,7 +1133,7 @@ fn parse_head_clean(s: &str) -> Option<Head> {
         let gov_role = role.is_some_and(|r| {
             ROLE_WORDS.contains(&r.split_whitespace().next().unwrap_or("")) && crate::zenodo::role_kind(r) != "bundesrat"
         });
-        if gov_role && ort.is_none() && !last.is_empty() && last.len() <= 40 {
+        if gov_role && ort.is_none() && !last.is_empty() && last.len() <= 40 && head_party_fuzzy(last).is_none() {
             // `Schmidt (Hamburg), Bundesminister der Verteidigung`: the group is an Ortszusatz.
             if let Some(name) = parse_name(before) {
                 let mut sp = name_speaker(name);
@@ -1578,6 +1647,15 @@ pub fn toc_mps(lines: &[String]) -> Vec<(String, String)> {
 }
 
 fn toc_entry(e: &str) -> Option<(String, String)> {
+    // `Frau Niggemeyer (CDU), Berichterstatterin`, `Wehner (SPD) (zur Geschäftsordnung)`
+    if e.contains("Schriftlich") || e.contains("schriftlich") {
+        return None; // written report / statement in the annex, no turn head
+    }
+    let e = e.split(", ").next().unwrap_or(e);
+    let e = match split_last_group(e) {
+        Some((before, g)) if head_party(g).is_none() && before.ends_with(')') => before,
+        _ => e,
+    };
     let (name, party) = if let Some((before, last)) = split_last_group(e) {
         (before, head_party(last)?)
     } else {
@@ -1829,6 +1907,19 @@ Dr. Kirsten Tackmann (DIE LINKE): Wir lehnen ab.\r\n\
         assert_eq!(caption_surname("Müller (Berlin)", false), None);
         assert_eq!(caption_surname("Müller (Berlin)", true), Some("Müller"));
         assert_eq!(caption_surname("Vizepräsident Frau Dr. Probst", true), Some("Probst"));
+        assert_eq!(paren_caption("(Meyer [Westfalen])").as_deref(), Some("Meyer (Westfalen)"));
+        assert_eq!(paren_caption("(Abg. Renner: Das hat mich gar nicht gewundert!)"), None);
+        let l = ls("Arndgen (CDU): Erster Satz\n\n(Arndgen)\nweiter.\n(Beifall)\n(Präsident Dr. Köhler)\nPräsident Dr. Köhler: Gut.");
+        assert_eq!(strip_page_noise(&l, Layout::Unwrapped), ls("Arndgen (CDU): Erster Satz\n\nweiter.\n(Beifall)\nPräsident Dr. Köhler: Gut."));
+        assert!(is_beginn("Die Sitzung wird um 14 Uhr 45 Minuten durch den Präsidenten Dr. Köhler eröffnet."));
+        assert!(!is_beginn("Die Sitzung wird um 16 Uhr 26 Minuten durch den Präsidenten Dr. Köhler wieder eröffnet."));
+        assert!(is_beginn("I Die Sitzung wird um 10 Uhr 23 Minuten durch den Präsidenten Dr. Köhler eröffnet."));
+        assert!(is_beginn("Die -Sitzung wird um 14 Uhr 5 Minuten durch den Präsidenten Dr. Ehlers eröffnet."));
+        let l = normalize_lines("x\nDie Sitzung wird um 10 Uhr durch\nden Präsidenten Dr. Köhler eröffnet.\nPräsident Dr. Köhler: Ja.");
+        assert_eq!(l[1], "Die Sitzung wird um 10 Uhr durch den Präsidenten Dr. Köhler eröffnet.");
+        assert_eq!(split_sessions(&ls("Inhalt\nAlterspräsident Löbe . . . 1 A\nAlterspräsident Löbe: Meine Damen\nText\n(Schluß der Sitzung: 18 Uhr)"))[0].start, 2);
+
+
     }
 
     // -- step 5: joining -------------------------------------------------------------------------
@@ -1889,6 +1980,11 @@ Dr. Kirsten Tackmann (DIE LINKE): Wir lehnen ab.\r\n\
         assert_eq!(head_party("XYZ"), None);
         assert_eq!(head_party("SPD-Gast"), Some("SPD"));
         assert_eq!(head_party("FDP-Hosp."), Some("FDP"));
+        assert_eq!(head_party("Gast CDU/CSU"), Some("CDU/CSU"));
+        assert_eq!(head_party("Gast-FDP"), Some("FDP"));
+        assert_eq!(head_party("GB-BHE"), Some("GB/BHE"));
+        assert_eq!(head_party("DP/ DPB"), Some("DP/DPB"));
+
         assert_eq!(head_party("SPD."), Some("SPD"));
         assert_eq!(head_party("F.D.P."), Some("FDP"));
         for (raw, c) in [("CDU %CSU", "CDU/CSU"), ("CDT T/CSU", "CDU/CSU"), ("CUD/CSU", "CDU/CSU"), ("SDD", "SPD"), ("CDU/C$U", "CDU/CSU"), ("CRÜNE", "GRÜNE")] {
@@ -1942,6 +2038,9 @@ Dr. Kirsten Tackmann (DIE LINKE): Wir lehnen ab.\r\n\
         assert_eq!(detect_head(&ls("van Delden (CDU/CSU) : Herr Kollege"), 0).unwrap().0.speaker.nachname.as_deref(), Some("Delden"));
         let h = head("Schmidt (Hamburg), Bundesminister der Verteidigung");
         assert_eq!((h.kind.clone(), h.speaker.ortszusatz.as_deref()), (HeadKind::Gov, Some("Hamburg")));
+        let h = head("Frau Niggemeyer (CDU), Berichterstatterin");
+        assert_eq!((h.kind.clone(), h.speaker.fraktion.as_deref(), h.speaker.rolle_lang.as_deref()), (HeadKind::Mp, Some("CDU"), Some("Berichterstatterin")));
+        assert_eq!(head("Schmidt (Wuppertal), Bundesminister für Wirtschaft").speaker.ortszusatz.as_deref(), Some("Wuppertal"));
         let h = head("Vizepräsident Frau Dr. Probst");
         assert!(matches!(h.kind, HeadKind::Chair(_)));
         assert_eq!(head("Frau Dr. Wilms, Bundesminister für Bildung und Wissenschaft").speaker.nachname.as_deref(), Some("Wilms"));
@@ -2088,7 +2187,9 @@ Volker Kauder (CDU/CSU):\nRede.\n\n(Schluss: 14.00 Uhr)\n";
         let l = ls("Schneider (Bremerhaven) (DP) 3286 D, 3287 A Frage 5, Abg. Ritzel:\n\
 Ritter von Lex, Staatssekretär . . . 3287 B, D Ritzel (SPD) 3287 D\n\
 Wolfgramm (Göttingen) FDP 4533 D\nFrau Beck-Oberdorf GRÜNE 1110 B\nLutz SPD 1111B\n\
-Dr. Gregor Gysi (DIE LINKE) . . . . 4547 B\nAnlage 3151\nFrau Dr. Martiny-Glotz SPD 4545 D");
+Dr. Gregor Gysi (DIE LINKE) . . . . 4547 B\nAnlage 3151\nFrau Dr. Martiny-Glotz SPD 4545 D\n\
+Frau Niggemeyer (CDU), Berichterstatterin . . . 1038B\nWehner (SPD) (zur Geschäftsordnung) . . 1043D");
+
         let v = toc_mps(&l);
         let names: Vec<(&str, &str)> = v.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
         assert_eq!(
@@ -2100,7 +2201,9 @@ Dr. Gregor Gysi (DIE LINKE) . . . . 4547 B\nAnlage 3151\nFrau Dr. Martiny-Glotz 
                 ("Beck-Oberdorf", "GRÜNE"),
                 ("Lutz", "SPD"),
                 ("Gysi", "DIE LINKE"),
-                ("Martiny-Glotz", "SPD")
+                ("Martiny-Glotz", "SPD"),
+                ("Niggemeyer", "CDU/CSU"),
+                ("Wehner", "SPD")
             ]
         );
     }
