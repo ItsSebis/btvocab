@@ -19,13 +19,17 @@ Plan: see PLAN.md. Data notes: docs/zenodo-cpp-bt.md.
 - [x] syllable heuristic: diphthong-aware nuclei (Steuer=2, Abgeordnete=5)
 - [x] `text.rs` + `metrics.rs` (sonnet subagent, merged): words, sentences, syllables, Stemmer, ttr, mtld, hdd, readability, speech_metrics
 
+- [x] `stats.rs` (sonnet, merged): log_odds (Fightin' Words), top_words, speaker_bootstrap, mean/median/quantile
+- [x] **Milestone 1**: `analyze` — incremental metrics table (METRICS_VERSION; 78k speeches in ~6 s on 8 cores), summary per WP×party with speaker-level means + 95% speaker-bootstrap CIs → `data/summary.csv`; flags `--exclude-government`, `--min-tokens`, `--wahlperiode`
+  - Sanity: MTLD mildly length-dependent (inverted U, median 95–110 across length bins); HD-D flat >200 tokens. Party gap (AfD/Linke ~120 vs SPD/Grüne/Union ~104) larger than length effect.
+
 ## In progress
-- [ ] `analyze` command (main session): incremental `metrics` table (only speeches without a row → resumable), summary per WP×party
-- [ ] `src/stats.rs` log-odds + speaker bootstrap: delegated to sonnet subagent in a worktree; branch `worktree-agent-*` under `.claude/worktrees/` — if session died, check `git branch --list 'worktree-agent-*'` and merge if tests pass, else redo
+- [ ] Milestone 2: distinctive words per party (log-odds on lowercased word forms) → `data/distinctive_words.csv` + console top-N
 
 ## Next
 - [ ] `analyze`: compute per-speech metrics into `metrics` table + `metrics.csv`; party summary table (per-speech mean/median + per-speaker aggregation), WP 20–21 default, min-token filter
-- [ ] Milestone 2: log-odds distinctive words, speaker bootstrap CIs
+- [ ] README: usage + methodology + first results
+- [ ] Milestone 4: comments/applause matrix (parse `comment` table: Beifall/Zuruf/Lachen by party, declined party names)
 
 ## Decisions
 - Party comparison population (default): role_kind IS NULL or 'regierung' (exclude bundesrat/chair/other), chair_suspect = 0, text tokens >= 50. Government speeches reported also separately (is_government = role_kind='regierung').

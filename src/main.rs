@@ -2,6 +2,7 @@
 //!
 //! See PLAN.md for the research notes and roadmap, PROGRESS.md for status.
 
+mod analyze;
 mod db;
 mod metrics;
 mod stats;
@@ -43,12 +44,24 @@ enum Command {
     },
     /// Compute per-speech metrics (MTLD, readability, rarity, ...).
     Analyze {
-        /// Restrict to these Wahlperioden (comma-separated, e.g. 20,21).
-        #[arg(long, value_delimiter = ',')]
+        /// Restrict the summary to these Wahlperioden (comma-separated). Empty = all.
+        #[arg(long, value_delimiter = ',', default_value = "20,21")]
         wahlperiode: Vec<u16>,
-        /// Output CSV path. Default: <data-dir>/metrics.csv.
+        /// Summary CSV path. Default: <data-dir>/summary.csv.
         #[arg(long)]
         out: Option<PathBuf>,
+        /// Ignore speeches shorter than this many word tokens.
+        #[arg(long, default_value_t = 50)]
+        min_tokens: u32,
+        /// Only MPs: exclude speeches given in a government role.
+        #[arg(long)]
+        exclude_government: bool,
+        /// Hide groups with fewer speakers in the console table (still in CSV).
+        #[arg(long, default_value_t = 5)]
+        min_speakers: usize,
+        /// Bootstrap resamples for confidence intervals.
+        #[arg(long, default_value_t = 1000)]
+        bootstrap: usize,
     },
     /// Generate a static single-file HTML report.
     Report {
@@ -71,7 +84,30 @@ fn main() -> Result<()> {
     match cli.command {
         Command::Fetch { .. } => not_implemented("fetch"),
         Command::Parse { .. } => not_implemented("parse"),
-        Command::Analyze { .. } => not_implemented("analyze"),
+        Command::Analyze {
+            wahlperiode,
+            out,
+            min_tokens,
+            exclude_government,
+            min_speakers,
+            bootstrap,
+        } => {
+            let mut conn = db::open(&db::db_path(&cli.data_dir))?;
+            analyze::compute(&mut conn)?;
+            let opts = analyze::SummaryOptions {
+                wahlperioden: wahlperiode,
+                min_tokens,
+                exclude_government,
+                min_speakers,
+                bootstrap_iters: bootstrap,
+            };
+            let groups = analyze::summarize(&conn, &opts)?;
+            let out = out.unwrap_or_else(|| cli.data_dir.join("summary.csv"));
+            analyze::write_summary_csv(&out, &groups)?;
+            analyze::print_summary(&groups, &opts);
+            eprintln!("\nsummary written to {}", out.display());
+            Ok(())
+        }
         Command::Report { .. } => not_implemented("report"),
         Command::ImportZenodo {
             file,

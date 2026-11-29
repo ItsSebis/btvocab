@@ -45,6 +45,25 @@ CREATE TABLE IF NOT EXISTS quote (
     text      TEXT NOT NULL,
     PRIMARY KEY (speech_id, seq)
 ) WITHOUT ROWID;
+
+-- Per-speech metrics. `version` = analyze::METRICS_VERSION; stale rows are recomputed.
+CREATE TABLE IF NOT EXISTS metrics (
+    speech_id        TEXT PRIMARY KEY REFERENCES speech(id) ON DELETE CASCADE,
+    version          INTEGER NOT NULL,
+    n_tokens         INTEGER NOT NULL,   -- word tokens (no numbers/punctuation)
+    n_types          INTEGER NOT NULL,   -- distinct stems
+    ttr              REAL,
+    mtld             REAL,
+    hdd              REAL,
+    sentences        INTEGER,
+    avg_sentence_len REAL,
+    avg_word_len     REAL,
+    avg_syllables    REAL,
+    pct_long_words   REAL,
+    pct_polysyllabic REAL,
+    flesch_amstad    REAL,
+    wstf1            REAL
+) WITHOUT ROWID;
 "#;
 
 pub fn open(path: &Path) -> Result<Connection> {
