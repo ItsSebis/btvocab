@@ -323,6 +323,63 @@ WP 1–13). It is a no-op on modern text, so it can be applied to all speeches: 
 `metrics::speech_metrics` use `text::normalized_words(text)` instead of `text::words(text)` for the
 stemmed tokens (and in `words.rs` for distinctive words), then bump `METRICS_VERSION`.
 
+### Agenda titles (SEGMENTER_VERSION 4)
+
+`speech.top_title` feeds the LLM topic classification, so title coverage matters. The title is now
+taken from (`oldtext::agenda_title`, `numberless_title`, `toc_titles`):
+
+1. the call line itself (`Ich rufe den Tagesordnungspunkt 15 auf: Beratung des Antrags …`; the call
+   may sit at the end of a longer chair paragraph — the call is the last sentence naming an item);
+2. the following paragraphs of the chair turn up to the first `— Drucksache …` line (multi-line
+   titles; a Drucksache mark inside a paragraph, `(Drucksache 454)`, `(Nr. 3350 der Drucksachen)`,
+   Berichterstatter lists, `Nach einer interfraktionellen Vereinbarung …` and similar end the title);
+   without a Drucksache line the first paragraph plus lowercase continuations;
+3. calls without a number (`Ich rufe auf:` / `Ich komme zur` + `Fragestunde`, WP 1–6): `top_id` NULL,
+   title set; bare `Tagesordnungspunkt 26 g:` / `Zusatzpunkt 4:` lines; `wir setzen … fort mit Punkt 1:`;
+4. the table of contents (WP 11+ list `Tagesordnungspunkt 2:` + title lines) when the call gave none.
+
+Details: enumerators (`3.`, `a)`, `4 a)`, `ZP 11`, page numbers glued to a line), footnote marks
+(`auf:2)`) and cp1252 dashes (`\u{96}`) are handled; votes (`Wir kommen zur Abstimmung zu
+Tagesordnungspunkt 24:`), references and chair speech after a colon give no title; weak calls
+(no colon, `… auf` / `… zur`) need a real title opening (`Beratung`, `Erste`, `Fragestunde`, …).
+An `Aktuelle Stunde` that starts after a Fragestunde (`Wir treten in die Aktuelle Stunde ein`) now
+gets its own item (`top_id` NULL, title `Aktuelle Stunde`) instead of inheriting `Fragestunde`.
+The call is also taken from the last sentence naming an item (`Damit ist Punkt 5 erledigt. Ich
+rufe Punkt 6 auf:` → 6, was 5).
+
+Coverage (`parse --archive --wahlperiode 1-17`, speeches with a non-empty `top_title`):
+
+| WP | speeches | with title before | with title after | distinct titles before → after |
+|---:|---:|---:|---:|---:|
+| 1 | 13261 | 8332 (63 %) | 10406 (78 %) | 1233 → 1601 |
+| 2 | 10415 | 6264 (60 %) | 7279 (70 %) | 810 → 862 |
+| 3 | 9212 | 5669 (61 %) | 6744 (73 %) | 488 → 480 |
+| 4 | 20839 | 9253 (44 %) | 12603 (60 %) | 527 → 480 |
+| 5 | 30981 | 10112 (33 %) | 19111 (62 %) | 485 → 515 |
+| 6 | 21548 | 8833 (41 %) | 14799 (69 %) | 382 → 412 |
+| 7 | 29014 | 12404 (43 %) | 23780 (82 %) | 604 → 645 |
+| 8 | 25603 | 8280 (32 %) | 22357 (87 %) | 569 → 614 |
+| 9 | 14252 | 3623 (25 %) | 11073 (78 %) | 256 → 290 |
+| 10 | 29242 | 14689 (50 %) | 24424 (84 %) | 686 → 802 |
+| 11 | 23113 | 11399 (49 %) | 22195 (96 %) | 842 → 1037 |
+| 12 | 22979 | 13279 (58 %) | 22265 (97 %) | 1034 → 1208 |
+| 13 | 22196 | 12767 (58 %) | 21509 (97 %) | 1010 → 1165 |
+| 14 | 23357 | 11589 (50 %) | 19158 (82 %) | 726 → 1109 |
+| 15 | 16875 | 13770 (82 %) | 15401 (91 %) | 851 → 914 |
+| 16 | 25513 | 21463 (84 %) | 22117 (87 %) | 1496 → 1524 |
+| 17 | 31119 | 28332 (91 %) | 28655 (92 %) | 1934 → 1997 |
+| all | 369519 | 200058 (54 %) | 303876 (82 %) | |
+
+(Speech counts differ slightly from before: the new agenda boundaries split a few speeches
+differently, −0.1 %.) Distinct titles drop in WP 3–4 because former "titles" that were really chair
+sentences are gone. Spot check, 90 random (speech, title) pairs from WP 1, 5, 8, 11, 14 compared
+with the raw text: about 94 % exactly right, about 97 % usable; errors found and mostly fixed:
+trailing chair sentences (`Es liegt ein Entschließungsantrag vor`), `4 a)` enumerators, titles of
+items a)+b) joined for one id, a dash-less `Drucksache` mark. Known remaining: speeches in the
+Aktuelle Stunde or a debate after the item's call keep the stale `top_id`/title when the chair does
+not announce a new item (pre-existing id behaviour); title of the first sub-item `a)` only is
+exact, `b)` speeches share it. WP 18 validation unchanged (speeches recall 0.9954, precision 0.9694).
+
 ### Known issues / next steps
 
 - Written annex statements without a head (WP ≤ 13 "Schriftliche Erklärung des Abgeordneten X …",
