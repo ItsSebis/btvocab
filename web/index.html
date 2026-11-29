@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>btvocab – Sprache im Bundestag</title>
+<meta name="description" content="Wortschatz, Lesbarkeit, typische Wörter und Zwischenrufe der Fraktionen im Deutschen Bundestag – deskriptive Auswertung der Plenarprotokolle.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script src="theme.js"></script>
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Zum Inhalt springen</a>
+<header class="site-head">
+  <div class="wrap">
+    <a class="brand" href="#/"><img src="favicon.svg" alt="" width="26" height="26"><span>btvocab<small>Sprache im Bundestag</small></span></a>
+    <nav aria-label="Hauptnavigation">
+      <ul>
+        <li><a href="#/">Überblick</a></li>
+        <li><a href="#/metriken">Wortschatz &amp; Lesbarkeit</a></li>
+        <li><a href="#/woerter">Typische Wörter</a></li>
+        <li><a href="#/interaktion">Zwischenrufe &amp; Beifall</a></li>
+        <li><a href="#/methode">Methode</a></li>
+      </ul>
+    </nav>
+    <button class="theme-btn" id="theme-btn" type="button" aria-label="Dunkles Farbschema einschalten">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"/></svg>
+    </button>
+  </div>
+</header>
+<main id="main" tabindex="-1">
+  <div class="wrap" id="view"><p class="loading">Daten werden geladen …</p></div>
+</main>
+<footer class="site-foot">
+  <div class="wrap">
+    <span>Daten: Deutscher Bundestag, DIP (<a href="https://dip.bundestag.de">dip.bundestag.de</a>) · CPP-BT (CC0)</span>
+    <span id="generated"></span>
+    <a href="https://github.com/ItsSebis/btvocab">Quellcode auf GitHub</a>
+  </div>
+</footer>
+<div id="tip" role="tooltip" hidden></div>
+<noscript><p class="wrap">Diese Seite benötigt JavaScript, um die Diagramme aus den Daten zu erzeugen. Die Rohdaten liegen als CSV unter <a href="data/summary.csv">data/summary.csv</a>.</p></noscript>
+</body>
+</html>

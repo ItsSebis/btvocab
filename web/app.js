@@ -1,0 +1,500 @@
+// btvocab website: hash router + pages. All content is rendered from data/*.json.
+import { h, put, fmt, pct, range, fmtDate, fmtStamp, short, color, sortParties, setPartyOrder, hideTip, tipHead, tipRow, tipNote, table } from './lib.js';
+import { dotPlot, trendChart, bars, heatmap } from './charts.js';
+
+const MIN_SPK = 5;      // groups with fewer speakers are hidden by default ("sehr unsicher")
+const MIN_SPEECHES = 100; // interaction heatmap: hide parties with fewer speeches in the WP
+// 'fraktionslos' is not a political group; treated like a small group (hidden by default)
+const unsure = (g) => g.speakers < MIN_SPK || g.party === 'fraktionslos';
+const POPS = { all: 'Alle Reden', mps: 'Nur Abgeordnete' };
+// German UI text per metric key; falls back to the (English) text in summary.json for new metrics.
+const MET_DE = {
+  mtld: { label: 'Wortvielfalt (MTLD)', short: 'MTLD', hint: 'höher = abwechslungsreicherer Wortschatz',
+    description: 'Durchschnittliche Länge der Wortfolgen, in denen das Verhältnis verschiedener Wortstämme zu allen Wörtern über 0,72 bleibt. Höher = abwechslungsreicherer Wortschatz. Kaum abhängig von der Redelänge.' },
+  hdd: { label: 'Wortvielfalt (HD-D)', short: 'HD-D', hint: 'höher = abwechslungsreicher',
+    description: 'Erwarteter Anteil verschiedener Wortstämme in einer zufälligen Stichprobe von 42 Wörtern. Höher = abwechslungsreicher.' },
+  flesch_amstad: { label: 'Lesbarkeit (Flesch-Amstad)', short: 'Flesch-DE', hint: 'höher = leichter lesbar',
+    description: 'Deutsche Anpassung des Flesch-Lesbarkeitsindex: 180 − Wörter pro Satz − 58,5 × Silben pro Wort. Höher = leichter zu lesen.' },
+  wstf1: { label: 'Wiener Sachtextformel', short: 'WSTF', hint: 'höher = schwieriger',
+    description: 'Schulstufe, ab der ein Text verständlich sein sollte (1. Wiener Sachtextformel). Höher = schwieriger.' },
+  avg_sentence_len: { label: 'Wörter pro Satz', short: 'Wörter/Satz', hint: 'höher = längere Sätze',
+    description: 'Durchschnittliche Satzlänge in Wörtern.' },
+  pct_long_words: { label: 'Lange Wörter (%)', short: '% lange Wörter', hint: 'höher = mehr lange Wörter',
+    description: 'Anteil der Wörter mit mehr als sechs Buchstaben – zusammengesetzte Wörter (Komposita) treiben diesen Wert nach oben.' },
+};
+const KINDS = { applause: 'Beifall', heckle: 'Zwischenrufe', laughter: 'Lachen', amusement: 'Heiterkeit', objection: 'Widerspruch', agreement: 'Zustimmung' };
+const kindLabel = (k) => KINDS[k] || k;
+
+/* ---------- data ---------- */
+const cache = {};
+const load = (f) => (cache[f] ||= fetch('data/' + f).then((r) => {
+  if (!r.ok) throw new Error(`${f}: HTTP ${r.status}`);
+  return r.json();
+}));
+let META, SUM;
+const metrics = () => SUM.metrics.map((m) => ({ ...m, ...(MET_DE[m.key] || {}) }));
+const metricBy = (k) => metrics().find((m) => m.key === k) || metrics()[0];
+const allWps = () => [...new Set([...META.coverage.map((c) => c.wp), ...Object.values(SUM.populations).flat().map((g) => g.wp)])].sort((a, b) => a - b);
+const cov = (wp) => META.coverage.find((c) => c.wp === wp);
+const years = (wp) => { const c = cov(wp); return c ? `${c.first_date.slice(0, 4)}–${c.last_date.slice(0, 4)}` : ''; };
+const downloads = (...files) => h('p', { class: 'downloads' }, 'CSV herunterladen:', files.map((f) => h('a', { href: 'data/' + f, download: f, text: f })));
+
+/* ---------- routing & state in the hash ---------- */
+function route() {
+  const raw = decodeURI(location.hash.slice(1)) || '/';
+  const [path, q = ''] = raw.split('?');
+  return { path: path || '/', params: new URLSearchParams(q) };
+}
+function writeParams(path, obj) {
+  const q = Object.entries(obj).filter(([, v]) => v != null && v !== '' && v !== false)
+    .map(([k, v]) => `${k}=${encodeURIComponent(v).replace(/%2C/g, ',')}`).join('&');
+  history.replaceState(null, '', '#' + path + (q ? '?' + q : ''));
+}
+let current = null; // { redraw } of the active page, called on resize
+
+/* ---------- small UI builders ---------- */
+let uid = 0;
+function radioChips(legend, name, options, value, onChange, swatch) {
+  const n = name + ++uid;
+  return h('fieldset', { class: 'ctl' }, h('legend', { text: legend }),
+    h('div', { class: 'chips' }, options.map(([v, label]) => h('label', { class: 'chip' },
+      h('input', { type: 'radio', name: n, value: v, checked: String(v) === String(value), onchange: () => onChange(v) }),
+      h('span', {}, swatch ? h('i', { style: { background: swatch(v) } }) : null, label)))));
+}
+function checkChips(legend, options, values, onChange) {
+  const box = h('div', { class: 'chips' });
+  const fire = () => {
+    const sel = [...box.querySelectorAll('input:checked')].map((i) => i.value);
+    onChange(sel);
+  };
+  options.forEach(([v, label]) => box.append(h('label', { class: 'chip' },
+    h('input', { type: 'checkbox', value: v, checked: values.includes(String(v)), onchange: (e) => {
+      if (!box.querySelector('input:checked')) e.target.checked = true; // keep at least one
+      fire();
+    } }), h('span', { text: label }))));
+  return h('fieldset', { class: 'ctl' }, h('legend', { text: legend }), box);
+}
+function selectCtl(label, options, value, onChange) {
+  const id = 'sel' + ++uid;
+  return h('div', { class: 'ctl' }, h('label', { class: 'cap', for: id, text: label }),
+    h('select', { id, onchange: (e) => onChange(e.target.value) },
+      options.map(([v, t]) => h('option', { value: v, selected: String(v) === String(value), text: t }))));
+}
+function legend(parties, line = true) {
+  return h('ul', { class: 'legend', 'aria-label': 'Legende' }, parties.map((p) =>
+    h('li', {}, h('i', { class: line ? 'lk' : 'sq', style: { background: color(p) } }), short(p))));
+}
+
+/* ---------- metric helpers ---------- */
+function groupTip(g, met) {
+  const v = g.m[met.key], d = met.decimals;
+  return () => [
+    tipHead(`${g.party} · ${g.wp}. WP`),
+    tipRow(color(g.party), fmt(v.est, d), met.short),
+    tipNote(`95-%-KI ${range(v.lo, v.hi, d)}`),
+    tipNote(`${fmt(g.speakers)} Redende · ${fmt(g.speeches)} Reden`),
+    g.gov_share > 0 ? tipNote(`${pct(g.gov_share)} der Reden von Regierungsmitgliedern`) : null,
+    unsure(g) ? tipNote(g.speakers < MIN_SPK ? 'Weniger als 5 Redende – sehr unsicher' : 'Sammelwert fraktionsloser Abgeordneter – sehr unsicher') : null,
+  ].filter(Boolean);
+}
+function dotRows(gs, met) {
+  const d = met.decimals;
+  return gs.filter((g) => g.m[met.key]).sort((a, b) => b.m[met.key].est - a.m[met.key].est).map((g) => {
+    const v = g.m[met.key], small = unsure(g);
+    return {
+      party: g.party, est: v.est, lo: v.lo, hi: v.hi, small,
+      label: short(g.party) + (small ? ` (n = ${g.speakers})` : ''),
+      aria: `${short(g.party)}: ${fmt(v.est, d)}, 95-%-KI ${range(v.lo, v.hi, d)}, ${fmt(g.speakers)} Redende` + (small ? ', sehr unsicher' : ''),
+      tip: groupTip(g, met),
+    };
+  });
+}
+function domainOf(gs, key) {
+  let a = Infinity, b = -Infinity;
+  for (const g of gs) if (g.m[key]) { a = Math.min(a, g.m[key].lo); b = Math.max(b, g.m[key].hi); }
+  return [a, b];
+}
+function trendSeries(gs, met) {
+  const by = new Map();
+  for (const g of gs) {
+    const v = g.m[met.key]; if (!v) continue;
+    if (!by.has(g.party)) by.set(g.party, new Map());
+    by.get(g.party).set(g.wp, { ...v, small: unsure(g), g });
+  }
+  return sortParties([...by.keys()]).map((p) => ({ party: p, pts: by.get(p) }));
+}
+function drawTrend(box, wps, series, met) {
+  const d = met.decimals;
+  const at = (i) => series.map((se) => se.pts.get(wps[i])).filter(Boolean).sort((a, b) => b.est - a.est);
+  trendChart(box, {
+    wps, series, aria: `${met.label} nach Wahlperiode, eine Linie je Fraktion mit 95-%-Konfidenzband`,
+    colTip: (i) => [tipHead(`${wps[i]}. Wahlperiode · ${met.short}`),
+      ...at(i).map((p) => tipRow(color(p.g.party), fmt(p.est, d), `${short(p.g.party)} (${range(p.lo, p.hi, d)})${p.small ? ' · sehr unsicher' : ''}`))],
+    colAria: (i) => `${wps[i]}. Wahlperiode: ` + at(i).map((p) => `${short(p.g.party)} ${fmt(p.est, d)}`).join(', '),
+  });
+}
+
+/* ---------- page: Überblick ---------- */
+function extremes(gs, met) {
+  const r = gs.filter((g) => g.m[met.key] && !unsure(g)).sort((a, b) => b.m[met.key].est - a.m[met.key].est);
+  return r.length >= 2 ? r : null;
+}
+function insightFor(gs, met, wp) {
+  const r = extremes(gs, met); if (!r) return null;
+  const d = met.decimals, top = r[0], sec = r[1], bot = r[r.length - 1];
+  const v = (g) => g.m[met.key];
+  const overlap = v(top).lo <= v(sec).hi;
+  return h('li', {}, h('b', { text: `${met.label}, ${wp}. WP: ` }),
+    `höchster Wert bei ${short(top.party)} (${fmt(v(top).est, d)}; 95-%-KI ${range(v(top).lo, v(top).hi, d)}), niedrigster bei ${short(bot.party)} (${fmt(v(bot).est, d)}). `,
+    overlap
+      ? `Der Abstand zu ${short(sec.party)} (${fmt(v(sec).est, d)}) liegt innerhalb der statistischen Unsicherheit – die Konfidenzintervalle überlappen.`
+      : `Auch der Abstand zu ${short(sec.party)} (${fmt(v(sec).est, d)}) ist größer als die statistische Unsicherheit (Konfidenzintervalle überlappen nicht).`,
+    met.hint ? ` (${met.hint[0].toUpperCase() + met.hint.slice(1)}.)` : '');
+}
+function govInsight(gs, wp) {
+  const gov = sortParties(gs.filter((g) => g.gov_share > 0).map((g) => g.party)).map((p) => gs.find((g) => g.party === p));
+  if (!gov.length) return null;
+  const parts = gov.map((g) => `${pct(g.gov_share)} bei ${short(g.party)}`);
+  const list = parts.length > 1 ? parts.slice(0, -1).join(', ') + ' und ' + parts.slice(-1) : parts[0];
+  return h('li', {}, h('b', { text: `Regierungsreden, ${wp}. WP: ` }),
+    `Von Regierungsmitgliedern stammen ${list} der Reden. Solche Reden folgen oft anderen Mustern als Oppositionsreden – Unterschiede zwischen Fraktionen sind daher nicht allein der Fraktion zuzuschreiben. Der Schalter „Nur Abgeordnete“ blendet sie aus.`);
+}
+
+async function pageOverview(v) {
+  const wps = allWps(), latest = wps[wps.length - 1];
+  const sum = (k) => META.coverage.reduce((a, c) => a + (c[k] || 0), 0);
+  const last = META.coverage.map((c) => c.last_date).sort().pop();
+  const tile = (lab, val) => h('div', { class: 'tile' }, h('div', { class: 'lab', text: lab }), h('div', { class: 'val', text: val }));
+  const gsAll = SUM.populations.all || Object.values(SUM.populations)[0];
+  const gsLatest = gsAll.filter((g) => g.wp === latest);
+  const mk = metricBy('mtld'), read = metrics().find((m) => m.key === 'flesch_amstad');
+  const dotBox = h('div', { class: 'chart' }), trendBox = h('div', { class: 'chart' });
+  const shown = gsAll.filter((g) => !unsure(g));
+  const series = trendSeries(shown, mk);
+  put(v, 
+    h('h1', { text: 'Wie sprechen die Fraktionen im Bundestag?' }),
+    h('p', { class: 'lede', text: 'Diese Seite wertet die Plenarprotokolle des Deutschen Bundestags sprachlich aus: wie abwechslungsreich der Wortschatz der Reden ist, wie leicht sie zu lesen sind, welche Wörter für eine Fraktion typisch sind und wer bei wem Beifall spendet oder dazwischenruft. Alle Werte beschreiben Texte – nicht die Intelligenz von Personen oder die Qualität von Politik.' }),
+    h('div', { class: 'tiles' },
+      tile('Wahlperioden', wps.length > 1 ? `${wps[0]}.–${latest}.` : `${latest}.`),
+      tile('Sitzungen', fmt(sum('sessions'))),
+      tile('Reden', fmt(sum('speeches'))),
+      tile('Zwischenrufe & Kommentare', fmt(META.comments)),
+      tile('Letzte Sitzung', last ? last.split('-').reverse().join('.') : '–')),
+    h('h2', { text: 'Auf einen Blick' }),
+    h('ul', { class: 'insights' }, insightFor(gsLatest, mk, latest), read ? insightFor(gsLatest, read, latest) : null, govInsight(gsLatest, latest)),
+    h('h2', { text: `${mk.label} in der ${latest}. Wahlperiode` }),
+    h('p', { class: 'sub', text: `Mittelwert der Redenden je Fraktion mit 95-%-Konfidenzintervall; alle Reden; nur Fraktionen mit mindestens ${MIN_SPK} Redenden, ohne Fraktionslose. ${mk.hint ? mk.hint[0].toUpperCase() + mk.hint.slice(1) + '.' : ''}` }),
+    dotBox,
+    h('h2', { text: `${mk.label} im Verlauf` }),
+    h('p', { class: 'sub', text: 'Je Wahlperiode; die helle Fläche zeigt das 95-%-Konfidenzintervall. Lücken: Fraktion in dieser Wahlperiode nicht vertreten.' }),
+    legend(series.map((se) => se.party)),
+    trendBox,
+    h('p', { class: 'after-chart' }, h('a', { class: 'more', href: `#/metriken?m=${mk.key}`, text: 'Alle Kennzahlen, Wahlperioden und Tabellen →' })),
+    h('section', { class: 'box', 'aria-labelledby': 'caveats' },
+      h('h2', { id: 'caveats', text: 'Was zeigt das – und was nicht' }),
+      h('ul', {},
+        h('li', { text: 'Die Kennzahlen beschreiben die Sprache von Reden: Vielfalt des Wortschatzes, Satz- und Wortlänge. Sie sagen nichts über Intelligenz, Bildung oder die Qualität politischer Positionen.' }),
+        h('li', { text: 'Regierung oder Opposition: Regierungsmitglieder halten andere Reden (Gesetzentwürfe, Berichte) als die Opposition. Der Schalter „Nur Abgeordnete“ zeigt die Werte ohne Regierungsreden.' }),
+        h('li', { text: 'Themen prägen den Wortschatz: Wer viel über Haushalt, Recht oder Technik spricht, nutzt andere Wörter als in Debatten über Alltagsthemen.' }),
+        h('li', { text: 'Die Protokolle sind redigiert: Versprecher, Füllwörter und Dialekt werden geglättet. Gemessen wird also der protokollierte, nicht der gesprochene Text.' }),
+        h('li', { text: 'Unsicherheit: Die Intervalle zeigen, wie stark ein Wert davon abhängt, welche Abgeordneten gesprochen haben. Überlappen sie, ist ein Unterschied nicht belastbar.' }),
+        h('li', {}, 'Details zu Daten und Verfahren: ', h('a', { href: '#/methode', text: 'Methode' }), '.'))));
+  const draw = () => {
+    dotPlot(dotBox, { rows: dotRows(gsLatest.filter((g) => !unsure(g)), mk), domain: domainOf(gsLatest.filter((g) => !unsure(g)), mk.key), dec: mk.decimals, aria: `${mk.label} je Fraktion, ${latest}. Wahlperiode` });
+    drawTrend(trendBox, wps.filter((w) => series.some((se) => se.pts.has(w))), series, mk);
+  };
+  draw();
+  current = { redraw: draw };
+}
+
+/* ---------- page: Wortschatz & Lesbarkeit ---------- */
+async function pageMetrics(v, params) {
+  const wps = allWps();
+  const pops = Object.keys(SUM.populations);
+  const st = {
+    m: metricBy(params.get('m')).key,
+    pop: pops.includes(params.get('pop')) ? params.get('pop') : pops[0],
+    wp: (params.get('wp') || '').split(',').filter((w) => wps.includes(+w)),
+    small: params.get('small') === '1',
+  };
+  if (!st.wp.length) st.wp = wps.map(String);
+  const content = h('div');
+  const set = (k, val) => {
+    st[k] = val;
+    writeParams('/metriken', { m: st.m, pop: st.pop, wp: st.wp.length === wps.length ? null : st.wp.join(','), small: st.small ? 1 : null });
+    build();
+  };
+  put(v, 
+    h('h1', { text: 'Wortschatz & Lesbarkeit' }),
+    h('p', { class: 'lede', text: 'Sechs Kennzahlen je Fraktion und Wahlperiode. Jeder Punkt ist der Mittelwert über die Redenden einer Fraktion; die Linie daneben zeigt das 95-%-Konfidenzintervall.' }),
+    h('div', { class: 'controls' },
+      selectCtl('Kennzahl', metrics().map((m) => [m.key, m.label]), st.m, (x) => set('m', x)),
+      radioChips('Reden', 'pop', pops.map((p) => [p, POPS[p] || p]), st.pop, (x) => set('pop', x)),
+      checkChips('Wahlperioden', wps.map((w) => [String(w), `${w}.`]), st.wp, (x) => set('wp', x)),
+      h('fieldset', { class: 'ctl' }, h('legend', { text: 'Kleine Gruppen' }), h('div', { class: 'chips' },
+        h('label', { class: 'chip' }, h('input', { type: 'checkbox', checked: st.small, onchange: (e) => set('small', e.target.checked) }),
+          h('span', { text: `< ${MIN_SPK} Redende & Fraktionslose zeigen` }))))),
+    content);
+
+  let draw = () => {};
+  function build() {
+    const met = metricBy(st.m), sel = st.wp.map(Number).sort((a, b) => a - b);
+    const gs = SUM.populations[st.pop].filter((g) => sel.includes(g.wp) && g.m[met.key] && (st.small || !unsure(g)));
+    const dom = domainOf(gs, met.key);
+    const panels = sel.slice().reverse().map((wp) => ({ wp, box: h('div', { class: 'chart' }), gs: gs.filter((g) => g.wp === wp) })).filter((p) => p.gs.length);
+    const series = trendSeries(gs, met);
+    const trendBox = h('div', { class: 'chart' });
+    const anySmall = gs.some(unsure);
+    put(content, 
+      h('p', { class: 'metric-desc' }, h('b', { text: met.label + '. ' }), met.description),
+      h('h2', { text: 'Nach Wahlperiode' }),
+      h('p', { class: 'sub', text: `${POPS[st.pop] || st.pop}${st.pop === 'mps' ? ' (ohne Reden von Regierungsmitgliedern)' : ''}. Sortiert nach Wert; alle Felder teilen dieselbe Achse. Rechts der Mittelwert.` }),
+      h('div', { class: 'multiples' }, panels.map((p) => h('div', { class: 'panel' },
+        h('h3', {}, `${p.wp}. Wahlperiode`, h('small', { text: years(p.wp) })), p.box))),
+      anySmall ? h('p', { class: 'note', text: `Hohle Punkte: weniger als ${MIN_SPK} Redende oder Fraktionslose (keine politische Gruppe) – sehr unsicher, nicht vergleichbar.` }) : null,
+      h('h2', { text: 'Verlauf' }),
+      h('p', { class: 'sub', text: 'Eine Linie je Fraktion, helle Fläche = 95-%-Konfidenzintervall. Lücken: Fraktion in dieser Wahlperiode nicht vertreten.' }),
+      legend(series.map((se) => se.party)),
+      trendBox,
+      h('details', { class: 'tbl' }, h('summary', { text: 'Tabelle mit allen Werten' }),
+        table(`${met.label} – ${POPS[st.pop] || st.pop}`,
+          [{ label: 'WP' }, { label: 'Fraktion' }, { label: 'Wert', right: true }, { label: '95-%-KI', right: true }, { label: 'Redende', right: true }, { label: 'Reden', right: true }, { label: 'Mittlere Länge (Wörter)', right: true }, { label: 'Regierungsanteil', right: true }],
+          sel.slice().reverse().flatMap((wp) => sortParties(gs.filter((g) => g.wp === wp).map((g) => g.party)).map((p) => {
+            const g = gs.find((x) => x.wp === wp && x.party === p), m = g.m[met.key];
+            return [`${wp}.`, g.party + (unsure(g) ? ' (sehr unsicher)' : ''), fmt(m.est, met.decimals), range(m.lo, m.hi, met.decimals), fmt(g.speakers), fmt(g.speeches), fmt(g.median_tokens), pct(g.gov_share)];
+          }))),
+        downloads('summary.csv', 'summary_mps.csv')));
+    draw = () => {
+      for (const p of panels) dotPlot(p.box, { rows: dotRows(p.gs, met), domain: dom, dec: met.decimals, aria: `${met.label} je Fraktion, ${p.wp}. Wahlperiode` });
+      drawTrend(trendBox, sel, series, met);
+    };
+    draw();
+  }
+  build();
+  current = { redraw: () => draw() };
+}
+
+/* ---------- page: Typische Wörter ---------- */
+async function pageWords(v, params) {
+  const W = await load('words.json');
+  const wps = Object.keys(W.wps).map(Number).sort((a, b) => a - b);
+  const st = { wp: wps.includes(+params.get('wp')) ? +params.get('wp') : wps[wps.length - 1], p: params.get('p'), n: [10, 20, 40].includes(+params.get('n')) ? +params.get('n') : 20 };
+  const ctl = h('div', { class: 'controls' }), content = h('div');
+  put(v, 
+    h('h1', { text: 'Typische Wörter' }),
+    h('p', { class: 'lede', text: 'Welche Wörter verwendet eine Fraktion deutlich häufiger – oder seltener – als alle anderen Fraktionen derselben Wahlperiode zusammen?' }),
+    ctl, content,
+    h('section', { class: 'box' }, h('h2', { text: 'Wie wird das berechnet?' }),
+      h('p', { class: 'prose', text: 'Für jedes Wort wird das gewichtete Log-Odds-Verhältnis mit informativem Dirichlet-Prior berechnet (Monroe, Colaresi & Quinn 2008): Wie viel wahrscheinlicher ist das Wort in Reden dieser Fraktion als in Reden aller anderen? Der Prior aus dem Gesamtkorpus dämpft seltene Wörter, damit Einzelfälle nicht dominieren. Der z-Wert setzt den Unterschied ins Verhältnis zu seiner Unsicherheit: Je größer der Betrag, desto deutlicher die Abweichung; Werte über etwa 2 gelten als klar.' }),
+      h('p', { class: 'prose note', text: 'Wörter werden kleingeschrieben und gegenderte Formen (z. B. „Bürger:innen“) zusammengeführt. Typische Wörter spiegeln vor allem Themen und Rollen wider (etwa Anreden in Regierungsreden) – nicht Wortschatzgröße.' })));
+
+  function build() {
+    const byP = W.wps[st.wp];
+    const parties = sortParties(Object.keys(byP));
+    if (!parties.includes(st.p)) st.p = parties[0];
+    writeParams('/woerter', { wp: st.wp, p: st.p, n: st.n === 20 ? null : st.n });
+    put(ctl, 
+      radioChips('Wahlperiode', 'wp', wps.map((w) => [w, `${w}.`]), st.wp, (x) => { st.wp = +x; build(); }),
+      radioChips('Fraktion', 'party', parties.map((p) => [p, short(p)]), st.p, (x) => { st.p = x; build(); }, color),
+      selectCtl('Anzahl', [[10, '10 Wörter'], [20, '20 Wörter'], [40, '40 Wörter']], st.n, (x) => { st.n = +x; build(); }));
+    const d = byP[st.p], idx = Object.fromEntries(W.fields.map((f, i) => [f, i]));
+    const row = (r) => ({ word: r[idx.word], z: r[idx.zeta], cp: r[idx.count_party], cr: r[idx.count_rest] });
+    const over = d.over.slice(0, st.n).map(row), under = d.under.slice(0, st.n).map(row);
+    const max = Math.max(...over.map((r) => Math.abs(r.z)), ...under.map((r) => Math.abs(r.z)));
+    const name = short(st.p);
+    const item = (r) => ({
+      label: r.word, v: Math.abs(r.z),
+      aria: `${r.word}: z ${fmt(r.z, 1)}, ${fmt(r.cp)}-mal bei ${name}, ${fmt(r.cr)}-mal bei den übrigen Fraktionen`,
+      tip: () => [tipHead(r.word), tipRow(color(st.p), fmt(r.z, 2), 'z-Wert'), tipNote(`${fmt(r.cp)}-mal bei ${name}`), tipNote(`${fmt(r.cr)}-mal bei den übrigen Fraktionen`)],
+    });
+    const b1 = h('div', { class: 'chart' }), b2 = h('div', { class: 'chart' });
+    put(content, 
+      h('h2', { text: `${name} in der ${st.wp}. Wahlperiode` }),
+      h('p', { class: 'sub', text: `${fmt(d.tokens)} Wörter in Reden der Fraktion. Balkenlänge = Betrag des z-Werts; Häufigkeiten im Tooltip und in der Tabelle.` }),
+      h('div', { class: 'two-col' },
+        h('div', {}, h('h3', { text: 'Häufiger als bei anderen' }), b1),
+        h('div', {}, h('h3', { text: 'Seltener als bei anderen' }), b2)),
+      h('details', { class: 'tbl' }, h('summary', { text: 'Tabelle' }),
+        table(`Typische Wörter: ${st.p}, ${st.wp}. WP`,
+          [{ label: 'Wort' }, { label: 'Richtung' }, { label: 'z-Wert', right: true }, { label: `Anzahl ${name}`, right: true }, { label: 'Anzahl übrige', right: true }],
+          [...over.map((r) => [r.word, 'häufiger', fmt(r.z, 2), fmt(r.cp), fmt(r.cr)]), ...under.map((r) => [r.word, 'seltener', fmt(r.z, 2), fmt(r.cp), fmt(r.cr)])]),
+        downloads('distinctive_words.csv')));
+    draw = () => {
+      bars(b1, { items: over.map(item), max, c: color(st.p), dec: 1, aria: `Wörter, die ${name} häufiger verwendet` });
+      bars(b2, { items: under.map(item), max, c: color(st.p), dec: 1, aria: `Wörter, die ${name} seltener verwendet` });
+    };
+    draw();
+  }
+  let draw = () => {};
+  build();
+  current = { redraw: () => draw() };
+}
+
+/* ---------- page: Zwischenrufe & Beifall ---------- */
+async function pageInteraction(v, params) {
+  const I = await load('interactions.json');
+  const wps = Object.keys(I.wps).map(Number).sort((a, b) => a - b);
+  const st = { wp: wps.includes(+params.get('wp')) ? +params.get('wp') : wps[wps.length - 1], k: params.get('k') || 'applause' };
+  const ctl = h('div', { class: 'controls' }), content = h('div');
+  const fi = Object.fromEntries(I.fields.map((f, i) => [f, i]));
+  put(v, 
+    h('h1', { text: 'Zwischenrufe & Beifall' }),
+    h('p', { class: 'lede', text: 'Die Protokolle vermerken Reaktionen im Saal: Beifall, Zwischenrufe, Lachen und mehr. Die Matrix zeigt, welche Fraktion bei Reden welcher Fraktion wie oft reagiert – bezogen auf 100 Reden, damit große und kleine Fraktionen vergleichbar sind.' }),
+    ctl, content);
+  let draw = () => {};
+  function build() {
+    const D = I.wps[st.wp];
+    const kinds = Object.keys(D.cells).sort((a, b) => {
+      const ka = Object.keys(KINDS), i = ka.indexOf(a), j = ka.indexOf(b);
+      return (i < 0 ? 99 : i) - (j < 0 ? 99 : j) || a.localeCompare(b);
+    });
+    if (!kinds.includes(st.k)) st.k = kinds[0];
+    writeParams('/interaktion', { wp: st.wp, k: st.k });
+    put(ctl, 
+      radioChips('Wahlperiode', 'wp', wps.map((w) => [w, `${w}.`]), st.wp, (x) => { st.wp = +x; build(); }),
+      radioChips('Art der Reaktion', 'kind', kinds.map((k) => [k, kindLabel(k)]), st.k, (x) => { st.k = x; build(); }));
+    const sp = D.speeches;
+    const parties = sortParties(Object.keys(sp).filter((p) => sp[p] >= MIN_SPEECHES));
+    const hidden = sortParties(Object.keys(sp).filter((p) => sp[p] < MIN_SPEECHES));
+    const cells = new Map();
+    for (const c of D.cells[st.k] || []) cells.set(c[fi.from] + '\u0000' + c[fi.to], c);
+    const kl = kindLabel(st.k);
+    const get = (from, to) => {
+      const c = cells.get(from + '\u0000' + to), w = c ? c[fi.whole] : 0, pa = c ? c[fi.partial] : 0;
+      const val = ((w + pa) / sp[to]) * 100;
+      return {
+        v: val, w, pa,
+        aria: `${kl} von ${short(from)} bei Reden von ${short(to)}: ${fmt(val, 1)} je 100 Reden`,
+        tip: () => [tipHead(`${kl}: ${short(from)} bei Reden von ${short(to)}`), tipRow(null, fmt(val, 1), 'je 100 Reden'),
+          tipNote(`${fmt(w)} × ganze Fraktion · ${fmt(pa)} × Teile der Fraktion`), tipNote(`${fmt(sp[to])} Reden von ${short(to)}`)],
+      };
+    };
+    let max = 0;
+    for (const r of parties) for (const c of parties) max = Math.max(max, get(r, c).v);
+    const box = h('div', { class: 'chart' });
+    const step = (i) => fmt(((i / 8) ** 2) * max, max < 10 ? 1 : 0);
+    put(content, 
+      h('h2', { text: `${kl} in der ${st.wp}. Wahlperiode` }),
+      h('p', { class: 'sub', text: 'Zeile: Fraktion, die reagiert. Spalte: Fraktion der redenden Person. Wert: Ereignisse je 100 Reden der Spaltenfraktion.' }),
+      h('div', { class: 'ramp', 'aria-hidden': 'true' }, h('span', { text: step(0) }),
+        h('span', { class: 'bins' }, [0, 1, 2, 3, 4, 5, 6, 7].map((i) => h('i', { style: { background: `var(--seq-${i})` } }))),
+        h('span', { text: `${fmt(max, max < 10 ? 1 : 0)} je 100 Reden (Wurzelskala, damit auch kleine Werte unterscheidbar bleiben)` })),
+      box,
+      h('p', { class: 'note', text: 'Das Protokoll unterscheidet, ob eine ganze Fraktion reagiert („Beifall bei der SPD“) oder nur einzelne Abgeordnete („Beifall bei Abgeordneten der SPD“). Beides zählt hier als ein Ereignis; die Aufteilung steht im Tooltip und in der Tabelle. Zwischenrufe einzelner Personen werden ihrer Fraktion zugeordnet.' }),
+      hidden.length ? h('p', { class: 'note', text: `Ausgeblendet (weniger als ${MIN_SPEECHES} Reden in dieser Wahlperiode): ${hidden.map(short).join(', ')}.` }) : null,
+      I.unclassified_share != null ? h('p', { class: 'note', text: `${pct(I.unclassified_share, 1)} der Kommentare im Protokoll ließen sich nicht automatisch einordnen und fehlen hier.` }) : null,
+      h('details', { class: 'tbl' }, h('summary', { text: 'Tabelle' }),
+        table(`${kl}, ${st.wp}. WP – je 100 Reden der redenden Fraktion`,
+          [{ label: 'Reaktion von' }, { label: 'Rede von' }, { label: 'je 100 Reden', right: true }, { label: 'ganze Fraktion', right: true }, { label: 'Teile', right: true }, { label: 'Reden', right: true }],
+          parties.flatMap((r) => parties.map((c) => { const g = get(r, c); return [short(r), short(c), fmt(g.v, 1), fmt(g.w), fmt(g.pa), fmt(sp[c])]; }))),
+        downloads('interactions.csv')));
+    draw = () => heatmap(box, { rows: parties, cols: parties, get, max, aria: `${kl} je 100 Reden: Zeilen reagierende Fraktion, Spalten redende Fraktion, ${st.wp}. Wahlperiode` });
+    draw();
+  }
+  build();
+  current = { redraw: () => draw() };
+}
+
+/* ---------- page: Methode ---------- */
+async function pageMethod(v) {
+  const P = META.population || {};
+  const mets = metrics();
+  put(v, 
+    h('h1', { text: 'Methode' }),
+    h('p', { class: 'lede', text: 'Wie die Zahlen auf dieser Seite entstehen – und wo ihre Grenzen liegen.' }),
+    h('div', { class: 'prose' },
+      h('h2', { text: 'Datenquellen' }),
+      h('ul', {}, (META.sources || []).map((s) => h('li', {}, h('a', { href: s.url, text: s.name }), s.note ? ` – ${s.note}` : ''))),
+      table('Abdeckung je Wahlperiode', [{ label: 'WP' }, { label: 'Zeitraum' }, { label: 'Sitzungen', right: true }, { label: 'Reden', right: true }],
+        META.coverage.map((c) => [`${c.wp}.`, `${fmtDate(c.first_date)} – ${fmtDate(c.last_date)}`, fmt(c.sessions), fmt(c.speeches)])),
+      h('h2', { text: 'Verarbeitung' }),
+      h('ol', {},
+        h('li', { text: 'Abruf der Plenarprotokolle als XML beim Bundestag; neue Sitzungen werden über die DIP-Schnittstelle gefunden.' }),
+        h('li', { text: 'Zerlegung in einzelne Reden mit Redner:in, Fraktion und Rolle (Abgeordnete oder Regierungsmitglied). Kommentare im Text – Beifall, Zwischenrufe, Lachen usw. – werden abgetrennt und nach Art und Fraktion klassifiziert.' }),
+        h('li', { text: `Kennzahlen je Rede auf Basis von Wortstämmen. Reden mit weniger als ${fmt(P.min_tokens || 0)} Wörtern werden nicht ausgewertet.` }),
+        h('li', { text: `Aggregation: Zuerst wird je Redner:in gemittelt, dann über alle Redenden einer Fraktion – jede Person zählt gleich, unabhängig davon, wie oft sie spricht. Das ${fmt((P.ci_level || 0.95) * 100)}-%-Konfidenzintervall stammt aus einem Bootstrap über Redende (${fmt(P.bootstrap_iters || 0)} Wiederholungen).` }),
+        h('li', { text: 'Typische Wörter: gewichtete Log-Odds mit informativem Dirichlet-Prior (Monroe, Colaresi & Quinn 2008), jede Fraktion gegen alle übrigen derselben Wahlperiode.' }),
+        h('li', { text: 'Export als JSON und CSV; diese Seite erzeugt alle Diagramme direkt im Browser aus diesen Dateien.' })),
+      h('h2', { text: 'Kennzahlen' }),
+      h('dl', {}, mets.map((m) => [h('dt', {}, h('b', { text: m.label })), h('dd', { text: m.description })])),
+      h('h2', { text: 'Grundgesamtheiten' }),
+      h('ul', {},
+        h('li', { text: '„Alle Reden“: alle Reden von Mitgliedern einer Fraktion, auch wenn sie als Regierungsmitglied sprechen.' }),
+        h('li', { text: '„Nur Abgeordnete“: ohne Reden in der Rolle als Regierungsmitglied (Minister:innen, Staatssekretär:innen).' }),
+        h('li', { text: `Gruppen mit weniger als ${MIN_SPK} Redenden sowie fraktionslose Abgeordnete werden standardmäßig ausgeblendet; eingeblendet sind sie als „sehr unsicher“ markiert (hohle Punkte).` })),
+      h('h2', { text: 'Grenzen' }),
+      h('ul', {},
+        h('li', { text: 'Rolle: Regierung und Opposition sprechen über andere Dinge und in anderen Formaten. Unterschiede zwischen Fraktionen können daher an der Rolle liegen.' }),
+        h('li', { text: 'Themen, Redezeit und Redeformat (Debattenbeitrag, Kurzintervention, Bericht) beeinflussen alle Kennzahlen.' }),
+        h('li', { text: 'Die Protokolle sind sprachlich bearbeitet; Lesbarkeitsformeln wurden für geschriebene Texte entwickelt.' }),
+        h('li', { text: 'Fraktionslose Abgeordnete bilden keine politische Gruppe; ihre Werte sind ein Sammelwert.' }),
+        h('li', { text: 'Kommentare sind nicht vollständig erfasst – nur was das Protokoll vermerkt, wird gezählt.' })),
+      h('h2', { text: 'Lizenz & Quellcode' }),
+      h('p', {}, 'Daten: Deutscher Bundestag / DIP (dip.bundestag.de); Plenarprotokolle sind amtliche Werke (§ 5 UrhG). Vergleichsdaten: CPP-BT (Fobbe), CC0. Quellcode: ',
+        h('a', { href: 'https://github.com/ItsSebis/btvocab', text: 'github.com/ItsSebis/btvocab' }), '.'),
+      h('p', { class: 'note', text: `Erzeugt am ${fmtStamp(META.generated)} · btvocab ${META.version}` })));
+  current = null;
+}
+
+/* ---------- shell ---------- */
+const PAGES = {
+  '/': [pageOverview, 'Überblick'], '/metriken': [pageMetrics, 'Wortschatz & Lesbarkeit'], '/woerter': [pageWords, 'Typische Wörter'],
+  '/interaktion': [pageInteraction, 'Zwischenrufe & Beifall'], '/methode': [pageMethod, 'Methode'],
+};
+let lastPath = null;
+async function render() {
+  hideTip();
+  const { path, params } = route();
+  const [page, title] = PAGES[path] || PAGES['/'];
+  const view = document.getElementById('view');
+  for (const a of document.querySelectorAll('nav a')) {
+    if (a.getAttribute('href') === '#' + path) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+  }
+  document.title = `${title} – btvocab`;
+  const changed = lastPath !== null && lastPath !== path;
+  lastPath = path;
+  current = null;
+  try {
+    await page(view, params);
+  } catch (e) {
+    console.error(e);
+    put(view, h('h1', { text: title }), h('p', { class: 'error', text: 'Die Daten konnten nicht geladen werden. Bitte später erneut versuchen.' }));
+  }
+  if (changed) { scrollTo(0, 0); document.getElementById('main').focus({ preventScroll: true }); }
+}
+
+function initTheme() {
+  const btn = document.getElementById('theme-btn');
+  const mq = matchMedia('(prefers-color-scheme: dark)');
+  const eff = () => document.documentElement.dataset.theme || (mq.matches ? 'dark' : 'light');
+  const sync = () => btn.setAttribute('aria-label', eff() === 'dark' ? 'Helles Farbschema einschalten' : 'Dunkles Farbschema einschalten');
+  btn.addEventListener('click', () => {
+    const t = eff() === 'dark' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = t;
+    try { localStorage.setItem('btvocab-theme', t); } catch (e) { /* ignore */ }
+    sync();
+  });
+  mq.addEventListener('change', sync);
+  sync();
+}
+
+async function main() {
+  initTheme();
+  try {
+    [META, SUM] = await Promise.all([load('meta.json'), load('summary.json')]);
+  } catch (e) {
+    console.error(e);
+    put(document.getElementById('view'), h('p', { class: 'error', text: 'Die Daten konnten nicht geladen werden.' }));
+    return;
+  }
+  setPartyOrder(META.party_order);
+  document.getElementById('generated').textContent = `Stand: ${fmtStamp(META.generated)} · v${META.version}`;
+  addEventListener('hashchange', render);
+  let w = innerWidth, t;
+  addEventListener('resize', () => {
+    clearTimeout(t);
+    t = setTimeout(() => { if (innerWidth !== w && current) { w = innerWidth; current.redraw(); } }, 150);
+  });
+  render();
+}
+main();
