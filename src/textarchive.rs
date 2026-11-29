@@ -133,6 +133,17 @@ pub fn store_archives(
         );",
     )?;
     let mut st = StoreStats { archives: 0, skipped: 0, sessions: 0, speeches: 0, per_wp: Vec::new() };
+    // Speaker ids from the MdB-Stammdaten (optional; `fetch --stammdaten`).
+    let sd_path = crate::stammdaten::path(data_dir);
+    let sd_fp = std::fs::read(&sd_path).map(|b| fingerprint(&b)).unwrap_or_else(|_| "none".into());
+    let index = crate::stammdaten::load(data_dir)?;
+    match &index {
+        Some(ix) => store_mdb_fraktionen(conn, ix)?,
+        None => eprintln!(
+            "no {}: text speeches get no speaker ids (run `fetch --stammdaten`)",
+            sd_path.display()
+        ),
+    }
     for &wp in wps {
         if wp >= FIRST_XML_WP && !include_overlap {
             eprintln!("WP {wp}: has official XML (use `parse`); skipped (pass --include-overlap to store text speeches too)");
@@ -147,8 +158,8 @@ pub fn store_archives(
             }
         };
         st.archives += 1;
-        // Re-parse when the segmenter changed, too.
-        let fp = format!("{}+seg{}", fingerprint(&bytes), oldtext::SEGMENTER_VERSION);
+        // Re-parse when the segmenter or the Stammdaten changed, too.
+        let fp = format!("{}+seg{}+sd{sd_fp}", fingerprint(&bytes), oldtext::SEGMENTER_VERSION);
         let old: Option<String> = conn
             .query_row("SELECT hash FROM archive WHERE wahlperiode = ?1", [wp], |r| r.get(0))
             .ok();
@@ -180,7 +191,7 @@ pub fn store_archives(
             let mut ins = tx.prepare(
                 "INSERT INTO speech (id, rede_id, source, wahlperiode, session, date, speaker_id,
                     speaker_name, fraktion, party, role, role_kind, chair_suspect, top_id, top_title, text)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?8, ?9, ?10, 0, ?11, ?12, ?13)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?14, ?7, ?8, ?8, ?9, ?10, 0, ?11, ?12, ?13)",
             )?;
             let mut ins_c = tx.prepare("INSERT INTO comment (speech_id, seq, text) VALUES (?1, ?2, ?3)")?;
             let mut ins_q = tx.prepare("INSERT INTO quote (speech_id, seq, text) VALUES (?1, ?2, ?3)")?;
@@ -195,6 +206,7 @@ pub fn store_archives(
                         sid = format!("txt:{}#{n}", sp.rede_id);
                     }
                     let role = speech_role(sp);
+                    let speaker_id = index.as_ref().and_then(|ix| resolve_speaker(ix, p.wahlperiode, sp, role.as_deref()));
                     ins.execute(params![
                         sid,
                         sp.rede_id,
@@ -209,6 +221,7 @@ pub fn store_archives(
                         sp.top_id,
                         sp.top_title,
                         sp.main_text(),
+                        speaker_id,
                     ])?;
                     for (i, c) in sp.comments.iter().enumerate() {
                         ins_c.execute(params![sid, i as i64, c])?;
@@ -249,8 +262,56 @@ pub fn store_archives(
     Ok(st)
 }
 
+/// MdB id of a text speech's speaker, for MPs and government members who are MPs (ministers,
+/// parliamentary state secretaries); never for Bundesrat members, civil-servant state
+/// secretaries or guests (their surnames would match unrelated MdBs).
+fn resolve_speaker(ix: &crate::stammdaten::Index, wp: u16, sp: &Speech, role: Option<&str>) -> Option<String> {
+    let s = &sp.speaker;
+    if opt(&s.bdland).is_some() {
+        return None;
+    }
+    let party = opt(&s.fraktion);
+    let eligible = party.is_some()
+        || match role {
+            None => true,
+            Some(r) => role_kind(r) == "regierung" && !r.starts_with("Staatssekretär"),
+        };
+    if !eligible {
+        return None;
+    }
+    let q = crate::stammdaten::Query {
+        wp,
+        nachname: opt(&s.nachname)?,
+        vorname: opt(&s.vorname),
+        ortszusatz: opt(&s.ortszusatz),
+        party,
+    };
+    ix.resolve(&q).map(str::to_string)
+}
+
+/// Table `mdb_fraktion` (id, WP, Fraktion label) from the Stammdaten, used by party inference
+/// for speakers without a party in the head (government members).
+fn store_mdb_fraktionen(conn: &mut Connection, ix: &crate::stammdaten::Index) -> Result<()> {
+    let tx = conn.transaction()?;
+    tx.execute_batch(crate::zenodo::MDB_FRAKTION_SCHEMA)?;
+    tx.execute("DELETE FROM mdb_fraktion", [])?;
+    {
+        let mut ins = tx.prepare("INSERT OR IGNORE INTO mdb_fraktion (id, wahlperiode, seq, fraktion) VALUES (?1, ?2, ?3, ?4)")?;
+        for m in &ix.mdbs {
+            for w in &m.wps {
+                for (k, f) in w.fraktionen.iter().enumerate() {
+                    ins.execute(params![m.id, w.wp, k as i64, f])?;
+                }
+            }
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------------------------
 // Validation against the XML of the same session
+
 
 /// Alignment key: lowercase surname, letters only.
 fn name_key(s: Option<&str>) -> String {

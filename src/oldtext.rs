@@ -895,7 +895,7 @@ fn head_party_fuzzy(raw: &str) -> Option<&'static str> {
 }
 
 /// Optimal-string-alignment distance (edits incl. adjacent transpositions).
-fn osa_distance(a: &[char], b: &[char]) -> usize {
+pub(crate) fn osa_distance(a: &[char], b: &[char]) -> usize {
     let (n, m) = (a.len(), b.len());
     let mut d = vec![vec![0usize; m + 1]; n + 1];
     for (i, row) in d.iter_mut().enumerate() {
