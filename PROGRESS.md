@@ -39,8 +39,16 @@ Plan: see PLAN.md. Data notes: docs/zenodo-cpp-bt.md.
 - [x] Validation vs Zenodo: 100% rede_id overlap (78,188), +7,990 new WP 21 speeches, party agreement 99.998%, text length ratio median 1.000, chair phrases 550→0. Script: scratchpad validate.py (logic: compare by rede_id).
 - [x] Report: shared x-axis per metric across WPs (era comparability); README results regenerated from CSVs (WP 18–21)
 
+## Website + deployment (2026-11-29, user request)
+- User: polished website, Docker service on ZimaBoard (weak CPU) → build here, push to GHCR, Zima pulls automatically. Git now configured by user with GPG signing (user sebi@sebis.net) — commit normally, no -c overrides.
+- [x] `btvocab export` → build/site/data/*.json + CSVs (contract: docs/website.md); DIP-date fallback for malformed XML dates (WP 18 sessions 13–18 had sitzung-datum="02014")
+- [x] Party palette validated (docs/website.md); deploy/: Dockerfile (nginx:1.29-alpine), nginx.conf, build-site.sh, update.sh (fetch→parse→export→docker build/push if content hash changed), systemd user timer, zima/docker-compose.yml (nickfedor/watchtower — containrrr archived 2025-12-17, broken on Docker 29+)
+- [ ] web/ frontend: delegated (opus-default agent, worktree `worktree-agent-*`); if lost: redo from docs/website.md
+- [ ] WP 1–17 segmenter PLAN: sonnet agent surveys archives → scratchpad/oldfmt/FINDINGS.md; then write docs/historical.md plan (plan only, user asked to plan)
+- [ ] BLOCKED on user: (a) docker socket access (`sudo usermod -aG docker sebi` + re-login), (b) `gh auth refresh -s write:packages` for GHCR push, (c) make GHCR package public once (or docker login on Zima), (d) start compose on Zima, (e) enable timer: `systemctl --user enable --now btvocab-update.timer` (needs linger for running while logged out: `loginctl enable-linger sebi`)
+- [ ] Push code to GitHub? (repo public)
+
 ## Next
-- [ ] Ask user: push to GitHub (public repo; commits authored with their email)
 - [ ] Historical WP 1–17: implement docs/historical.md plan (oldtext.rs segmenter, validate on WP 18 archive text vs WP 18 XML)
 - [ ] Historical WPs 1–17: plan in docs/historical.md (structured XML exists for WP 18 on dserver → fetched, 245 protocols). Archives pp01–pp18 downloaded (data/raw/archive, 582 MB). Old notes: `fetch --archive` downloads pp01..pp18.zip from opendata list (`https://www.bundestag.de/ajax/filterlist/de/services/opendata/488214-488214?limit=50&noFilterSet=true`, hrefs `resource/blob/<id>/ppNN.zip`); old format = plain text in one tag → needs text-based speaker segmentation (Zenodo has WP18 speeches; WP1–17 only full protocols). Plan the parser as a second `ProtocolSource`.
 - [ ] Topic control (needs TOP from XML), rarity score, rhetorical markers (TOML word lists)
