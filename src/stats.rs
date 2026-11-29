@@ -105,7 +105,8 @@ pub fn quantile_sorted(sorted: &[f64], q: f64) -> f64 {
 
 /// Speaker-cluster bootstrap of the mean of per-speaker means (percentile CI).
 pub fn speaker_bootstrap(obs: &[(&str, f64)], iters: usize, level: f64, seed: u64) -> Option<BootstrapCi> {
-    let mut acc: HashMap<&str, (f64, usize)> = HashMap::new();
+    // BTreeMap: deterministic speaker order → reproducible resamples for a given seed.
+    let mut acc: std::collections::BTreeMap<&str, (f64, usize)> = std::collections::BTreeMap::new();
     let mut n_obs = 0;
     for &(k, v) in obs {
         if v.is_finite() {
