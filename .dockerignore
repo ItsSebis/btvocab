@@ -1,0 +1,4 @@
+# Only the assembled site and nginx config go into the image.
+*
+!deploy/nginx.conf
+!build/site/

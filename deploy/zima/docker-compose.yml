@@ -1,0 +1,31 @@
+# ZimaBoard / CasaOS: serves the prebuilt site and pulls new images automatically.
+# Nothing is built here — images are built on the workstation and pushed to GHCR.
+services:
+  btvocab:
+    image: ghcr.io/itssebis/btvocab-site:latest
+    container_name: btvocab
+    restart: unless-stopped
+    ports:
+      - "8088:80"          # change the host port if 8088 is taken
+    labels:
+      - com.centurylinklabs.watchtower.enable=true
+    read_only: true
+    tmpfs:
+      - /var/cache/nginx
+      - /var/run
+      - /tmp
+    mem_limit: 64m
+
+  # Maintained watchtower fork (containrrr/watchtower was archived 2025-12-17 and
+  # is incompatible with Docker Engine 29+). Only updates containers with the label above.
+  watchtower:
+    image: nickfedor/watchtower:latest
+    container_name: watchtower-btvocab
+    restart: unless-stopped
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      WATCHTOWER_LABEL_ENABLE: "true"
+      WATCHTOWER_CLEANUP: "true"
+      WATCHTOWER_POLL_INTERVAL: "3600"   # check GHCR hourly
+      TZ: Europe/Berlin

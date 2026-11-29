@@ -1,0 +1,11 @@
+[Unit]
+Description=btvocab: sync Bundestag protocols, rebuild and push website image
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/projects/btvocab
+ExecStart=%h/projects/btvocab/deploy/update.sh
+Environment=PATH=%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+Nice=10

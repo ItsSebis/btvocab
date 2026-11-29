@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily btvocab update (protocols appear the next working day)
+
+[Timer]
+OnCalendar=*-*-* 07:30:00
+RandomizedDelaySec=20m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
