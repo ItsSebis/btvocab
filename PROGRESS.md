@@ -31,14 +31,22 @@ Plan: see PLAN.md. Data notes: docs/zenodo-cpp-bt.md.
 - [x] README: quick start, subcommands, methodology, first results (haiku draft, reviewed/fixed)
 - [x] **Milestone 5**: `btvocab report` → `data/report.html` (single file, inline SVG, no JS; light/dark; dot plots w/ CIs, summary table, distinctive words, applause/heckle heatmaps; verified via headless-chromium screenshots)
 
-## In progress
-- (none) — waiting for user decisions on Phase 1 (see Next)
+## In progress (Phase 1)
+- [x] Schema v2 (5f277ad): speech.id = 'zen:'/'xml:' + rede_id; `rede_id`, `top_id`, `top_title`; `protocol` table; old DBs auto-rebuilt (PRAGMA user_version). Analysis prefers source 'bt-xml' over Zenodo for the same rede_id.
+- [ ] `src/xmlparse.rs` official XML parser: delegated to sonnet in worktree (branch `worktree-agent-*`; if session died: `git branch --list 'worktree-agent-*'`, review + merge if tests pass, else redo from spec: Protocol/Speech/Segment{Main,Chair,Other}, main_text(), skip vorspann/rednerliste, include anlagen speeches)
+- [ ] `src/dip.rs` + `fetch` (main session): key resolution, DIP plenarprotokoll listing, XML download to data/raw/xml/WW/WWNNN.xml, protocol table, incremental
+- [ ] `parse` command: XML → speech/comment/quote (source 'bt-xml'), reuse normalize_role/role_kind/infer_parties
+- [ ] validate XML vs Zenodo by rede_id (WP 19–21 overlap)
 
 ## Next
-- [ ] **Phase 1 (needs user input)**: DIP API key (`DIP_API_KEY`; public key from dip.bundestag.de or personal key), confirm `ureq` + `quick-xml` deps. Then: download & read DTD (WP19+), `fetch` (DIP discovery → XML into data/raw, incremental via f.aktualisiert.start), `parse` (XML → speech/comment with source 'bt-xml', drop chair paragraphs), validate vs Zenodo by `rede_id` on 2–3 sessions.
+- [ ] Historical WPs 1–18: `fetch --archive` downloads pp01..pp18.zip from opendata list (`https://www.bundestag.de/ajax/filterlist/de/services/opendata/488214-488214?limit=50&noFilterSet=true`, hrefs `resource/blob/<id>/ppNN.zip`); old format = plain text in one tag → needs text-based speaker segmentation (Zenodo has WP18 speeches; WP1–17 only full protocols). Plan the parser as a second `ProtocolSource`.
 - [ ] Topic control (needs TOP from XML), rarity score, rhetorical markers (TOML word lists)
 
 ## Decisions
+- User 2026-11-29: (1) use the PUBLIC DIP key with automated updates; (2) installing deps is fine if secure; (3) fetch WP 19–21 now, design for as far back as possible (era comparisons).
+- DIP key resolution: env DIP_API_KEY → cache data/dip_api_key.txt → extract from `https://search.dip.bundestag.de/api/v1/openapi.yaml` (ApiKeyHeader example = current public key; matches help page "gültig bis Ende Mai 2027": R2BZaee.…). On 401: refresh once from openapi.yaml. Do NOT use the website's internal `portalApiKey` from dip-config.js.
+- XML URLs: `https://dserver.bundestag.de/btp/{WW}/{WW}{NNN}.xml` (WP 19+). Newest sessions have PDF before XML (status 'no_xml_yet', retry next run).
+- GitHub repo created by user: origin git@github.com:ItsSebis/btvocab.git (PUBLIC, default branch master). Not pushed yet — ask user (commits carry their email as author).
 - Party comparison population (default): role_kind IS NULL or 'regierung' (exclude bundesrat/chair/other), chair_suspect = 0, text tokens >= 50. Government speeches reported also separately (is_government = role_kind='regierung').
 - Government speakers (fraktion NA, role set): `party` = most frequent fraktion of same `redner_id` in same WP, else any WP, else `Regierung (ohne Fraktion)`. `is_government` flag kept.
 - Chair-text leakage (~1.4%, flagged `chair_suspect`) accepted for prototype; fix comes with own XML parser.
