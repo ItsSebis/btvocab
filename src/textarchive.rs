@@ -1157,4 +1157,59 @@ mod tests {
 <rede id="1"><p klasse="redner"><redner><name><nachname>A</nachname></name></redner></p></rede></tagesordnungspunkt></sitzungsverlauf></dbtplenarprotokoll>"#;
         assert_eq!(xml_entries(xml), vec![XEntry::Loose("maiziere".into()), XEntry::Rede]);
     }
+
+    /// Effect of the orthography/OCR normalization (`text::normalized_words`) on MTLD:
+    /// `BTVOCAB_DATA=data NORM_WP=10 cargo test --release -- --ignored normalization_effect --nocapture`
+    #[test]
+    #[ignore]
+    fn normalization_effect() {
+        use crate::text::{Stemmer, normalized_words, words};
+        let dir = PathBuf::from(std::env::var("BTVOCAB_DATA").unwrap_or_else(|_| "data".into()));
+        let wp: u16 = std::env::var("NORM_WP").ok().and_then(|s| s.parse().ok()).unwrap_or(10);
+        let Ok(conn) = Connection::open(dir.join("btvocab.sqlite")) else { return };
+        let mut st = conn
+            .prepare(
+                "SELECT text FROM speech WHERE source = 'bt-text' AND wahlperiode = ?1
+                 AND length(text) > 1500 AND (role_kind IS NULL OR role_kind = 'regierung')
+                 ORDER BY id LIMIT 3000",
+            )
+            .unwrap();
+        let texts: Vec<String> = st.query_map([wp], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        let stem = Stemmer::new();
+        let (mut a, mut b, mut diffs) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut n_tok, mut n_changed, mut ty_a, mut ty_b) = (0usize, 0usize, 0usize, 0usize);
+        for t in &texts {
+            let w0: Vec<String> = words(t).into_iter().map(String::from).collect();
+            let w1 = normalized_words(t);
+            n_tok += w0.len();
+            if w0.len() == w1.len() {
+                n_changed += w0.iter().zip(&w1).filter(|(x, y)| x != y).count();
+            }
+            let s0: Vec<String> = w0.iter().map(|w| stem.stem(w)).collect();
+            let s1: Vec<String> = w1.iter().map(|w| stem.stem(w)).collect();
+            ty_a += s0.iter().collect::<std::collections::HashSet<_>>().len();
+            ty_b += s1.iter().collect::<std::collections::HashSet<_>>().len();
+            if let (Some(x), Some(y)) = (crate::metrics::mtld(&s0), crate::metrics::mtld(&s1)) {
+                a.push(x);
+                b.push(y);
+                diffs.push(y - x);
+            }
+        }
+        let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len().max(1) as f64;
+        diffs.sort_by(f64::total_cmp);
+        println!(
+            "WP {wp}: {} speeches, {n_tok} tokens, {n_changed} changed ({:.3}%); types per speech {:.2} -> {:.2}; \
+             MTLD mean {:.2} -> {:.2} (diff mean {:+.3}, median {:+.3}, q05 {:+.3}, q95 {:+.3})",
+            texts.len(),
+            100.0 * n_changed as f64 / n_tok.max(1) as f64,
+            ty_a as f64 / texts.len().max(1) as f64,
+            ty_b as f64 / texts.len().max(1) as f64,
+            mean(&a),
+            mean(&b),
+            mean(&diffs),
+            quantile(&diffs, 0.5),
+            quantile(&diffs, 0.05),
+            quantile(&diffs, 0.95),
+        );
+    }
 }
