@@ -28,12 +28,15 @@ Plan: see PLAN.md. Data notes: docs/zenodo-cpp-bt.md.
 
 - [x] **Milestone 4**: `comments.rs` parser (sonnet, merged; 0.4% of 67k WP21 events unclassified) + `btvocab interactions` → party×party matrices (applause/heckle/… per 100 speeches of receiving party) → `data/interactions.csv`. Sanity: coalition partners applaud each other (WP21 CDU/CSU↔SPD ~275/100 speeches).
 
+- [x] README: quick start, subcommands, methodology, first results (haiku draft, reviewed/fixed)
+- [x] **Milestone 5**: `btvocab report` → `data/report.html` (single file, inline SVG, no JS; light/dark; dot plots w/ CIs, summary table, distinctive words, applause/heckle heatmaps; verified via headless-chromium screenshots)
+
 ## In progress
-- [ ] README update (haiku subagent in worktree; if lost: redo from PROGRESS + data/*.csv)
+- (none) — waiting for user decisions on Phase 1 (see Next)
 
 ## Next
-- [ ] `analyze`: compute per-speech metrics into `metrics` table + `metrics.csv`; party summary table (per-speech mean/median + per-speaker aggregation), WP 20–21 default, min-token filter
-- [ ] README: usage + methodology + first results
+- [ ] **Phase 1 (needs user input)**: DIP API key (`DIP_API_KEY`; public key from dip.bundestag.de or personal key), confirm `ureq` + `quick-xml` deps. Then: download & read DTD (WP19+), `fetch` (DIP discovery → XML into data/raw, incremental via f.aktualisiert.start), `parse` (XML → speech/comment with source 'bt-xml', drop chair paragraphs), validate vs Zenodo by `rede_id` on 2–3 sessions.
+- [ ] Topic control (needs TOP from XML), rarity score, rhetorical markers (TOML word lists)
 
 ## Decisions
 - Party comparison population (default): role_kind IS NULL or 'regierung' (exclude bundesrat/chair/other), chair_suspect = 0, text tokens >= 50. Government speeches reported also separately (is_government = role_kind='regierung').

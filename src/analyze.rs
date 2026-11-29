@@ -95,6 +95,7 @@ pub fn compute(conn: &mut Connection) -> Result<usize> {
     Ok(done)
 }
 
+#[derive(Clone)]
 pub struct SummaryOptions {
     pub wahlperioden: Vec<u16>,
     pub min_tokens: u32,
@@ -106,7 +107,7 @@ pub struct SummaryOptions {
 }
 
 /// Metric columns summarized per group: (column in `metrics`, display name, decimals).
-const SUMMARY_METRICS: &[(&str, &str, usize)] = &[
+pub const SUMMARY_METRICS: &[(&str, &str, usize)] = &[
     ("mtld", "MTLD", 1),
     ("hdd", "HD-D", 3),
     ("flesch_amstad", "Flesch-DE", 1),
@@ -116,7 +117,7 @@ const SUMMARY_METRICS: &[(&str, &str, usize)] = &[
 ];
 
 /// Groups that are not parties and never enter the comparison.
-const NON_PARTY_GROUPS: &[&str] = &[
+pub const NON_PARTY_GROUPS: &[&str] = &[
     "Regierung (ohne Fraktion)",
     "sonstige",
     "Bundesrat",

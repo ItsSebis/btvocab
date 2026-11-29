@@ -1,8 +1,8 @@
 # btvocab
 
-A thin, lightweight Rust CLI that imports German Bundestag plenary speeches and compares parties (Fraktionen) on **vocabulary quantity and quality**: lexical diversity, readability, distinctive words, and (planned) rarity, rhetorical markers and an applause/heckle interaction graph from the transcript comments.
+A thin, lightweight Rust CLI that imports German Bundestag plenary speeches and compares parties (Fraktionen) on **vocabulary quantity and quality**: lexical diversity, readability, distinctive words, an applause/heckle interaction matrix from the transcript comments, and (planned) rarity and rhetorical markers.
 
-> **Status:** Phase 0 prototype working: `import-zenodo`, `analyze`, `words` implemented; `fetch`, `parse`, `report` still stubs. See [PLAN.md](PLAN.md) for the research notes and [PROGRESS.md](PROGRESS.md) for the log.
+> **Status:** Phase 0 prototype working: `import-zenodo`, `analyze`, `words`, `interactions` and `report` implemented; `fetch` and `parse` (official XML, Phase 1) still stubs. See [PLAN.md](PLAN.md) for the research notes and [PROGRESS.md](PROGRESS.md) for the log.
 
 This is a descriptive-linguistics tool. A "vocabulary quality" score describes a *text*, not the intelligence of a person or the merit of a party's politics (see [Caveats](#caveats)).
 
@@ -17,6 +17,8 @@ cargo build --release
 ./target/release/btvocab analyze
 ./target/release/btvocab analyze --exclude-government
 ./target/release/btvocab words
+./target/release/btvocab interactions
+./target/release/btvocab report   # → data/report.html
 ```
 
 The zip is about 118 MB. Both `analyze` runs write `data/summary.csv` by default; pass `--out` to keep both.
@@ -26,6 +28,8 @@ Outputs (all under `data/`, which is gitignored):
 - `data/btvocab.sqlite`: imported speeches, comments, quotes and per-speech metrics.
 - `data/summary.csv`: per Wahlperiode × party summary with speaker-bootstrap CIs.
 - `data/distinctive_words.csv`: top distinctive words per party and direction.
+- `data/interactions.csv`: interjection events per (WP, kind, reacting party, speaker's party).
+- `data/report.html`: single-file report, light/dark, no JavaScript.
 
 ### Subcommands
 
@@ -33,10 +37,12 @@ Global option: `--data-dir <DIR>` (default `data`).
 
 | Command | Purpose | Main options (defaults) |
 |---|---|---|
-| `import-zenodo <FILE>` | Import the Zenodo `Reden_Gesamt` CSV (zipped), or Parquet | `--min-wahlperiode` (18) |
+| `import-zenodo <FILE>` | Import the Zenodo `Reden_Gesamt` CSV (zipped or plain) | `--min-wahlperiode` (18) |
 | `analyze` | Per-speech metrics into SQLite; party summary CSV | `--wahlperiode` (20,21), `--out`, `--min-tokens` (50), `--exclude-government`, `--min-speakers` (5), `--bootstrap` (1000) |
 | `words` | Distinctive words per party (log-odds vs. other parties) | `--wahlperiode` (20,21), `--out`, `--top` (100), `--show` (20), `--min-count` (50), `--prior-scale` (10000), `--min-tokens` (50), `--exclude-government` |
-| `fetch`, `parse`, `report` | Stubs (Phase 1 and 5) | — |
+| `interactions` | Party × party applause / heckle / laughter matrices (per 100 speeches of the speaker's party) | `--wahlperiode` (20,21), `--out`, `--show` (applause,heckle), `--min-speeches` (100) |
+| `report` | Self-contained HTML report (dot plots with CIs, summary table, distinctive words, heatmaps) | `--out`, `--wahlperiode` (20,21), `--exclude-government` |
+| `fetch`, `parse` | Stubs (Phase 1) | — |
 
 ## Methodology (current)
 
@@ -82,21 +88,21 @@ AfD and DIE LINKE show the highest lexical diversity in both Wahlperioden, and t
 
 | Source | Use | Notes |
 |---|---|---|
-| **Zenodo CPP-BT** ([10.5281/zenodo.18177196](https://zenodo.org/records/18177196)) | Phase 0 prototype, cross-check | All protocols WP 1–21 split into speeches; speaker/Fraktion/role from WP 18. CC0. Snapshot (Jan 2026). `Reden_Gesamt`: ~118 MB zipped CSV or ~188 MB Parquet. Notes in [docs/zenodo-cpp-bt.md](docs/zenodo-cpp-bt.md). |
+| **Zenodo CPP-BT** ([10.5281/zenodo.18177196](https://zenodo.org/records/18177196)) | Phase 0 prototype, cross-check | All protocols WP 1–21; the speech-level file `Reden_Gesamt` covers WP 18–21 (78,188 speeches) with speaker/Fraktion/role. CC0. Snapshot (Jan 2026). `Reden_Gesamt`: ~118 MB zipped CSV or ~188 MB Parquet. Notes in [docs/zenodo-cpp-bt.md](docs/zenodo-cpp-bt.md). |
 | **Bundestag Open Data XML** ([bundestag.de/services/opendata](https://www.bundestag.de/services/opendata)) | Phase 1 text source | Structured speaker markup from WP 19 ([DTD](https://www.bundestag.de/resource/blob/575720/dbtplenarprotokoll.dtd)). Download tables are JS-rendered. |
 | **DIP API** (`https://search.dip.bundestag.de/api/v1`) | Discovery + incremental sync | Needs an API key in env var `DIP_API_KEY` (never hardcoded). Max 25 concurrent requests; cursor paging. Commercial use requires attribution to dip.bundestag.de. |
 
 ## Design
 
-Single binary, no async runtime, no DB server. Crates (from `Cargo.toml`): `clap`, `csv`, `zip` (deflate only), `rusqlite` (bundled), `rust-stemmers` (Snowball German), `unicode-segmentation`, `rayon`, `rand`, `anyhow`. Planned for Phase 1: `ureq` (rustls) for DIP sync and `quick-xml` for the official XML. Output: SQLite plus CSV; one self-contained HTML report is planned.
+Single binary, no async runtime, no DB server. Crates (from `Cargo.toml`): `clap`, `csv`, `zip` (deflate only), `rusqlite` (bundled), `rust-stemmers` (Snowball German), `unicode-segmentation`, `rayon`, `rand`, `anyhow`. Planned for Phase 1: `ureq` (rustls) for DIP sync and `quick-xml` for the official XML. Output: SQLite plus CSV, and one self-contained HTML report (inline SVG, no JS).
 
 ## Roadmap
 
 1. ~~`import-zenodo` + `analyze` (MTLD, readability) on WP 20–21 → first party comparison table.~~ Done.
 2. ~~Log-odds distinctive words + speaker-bootstrap CIs.~~ Done.
 3. Official XML parser + DIP sync, validated against Zenodo.
-4. Comments / applause matrix (parser in progress).
-5. HTML report + methodology & caveats.
+4. ~~Comments / applause matrix.~~ Done (0.4% of interjection events unclassified).
+5. ~~HTML report + methodology & caveats.~~ Done (first version).
 
 ## Caveats
 

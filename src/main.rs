@@ -7,6 +7,7 @@ mod comments;
 mod db;
 mod interactions;
 mod metrics;
+mod report;
 mod stats;
 mod text;
 mod words;
@@ -108,11 +109,17 @@ enum Command {
         #[arg(long, default_value_t = 100)]
         min_speeches: u64,
     },
-    /// Generate a static single-file HTML report.
+    /// Generate a static single-file HTML report (runs analyze, words, interactions).
     Report {
         /// Output HTML path. Default: <data-dir>/report.html.
         #[arg(long)]
         out: Option<PathBuf>,
+        /// Wahlperioden (comma-separated).
+        #[arg(long, value_delimiter = ',', default_value = "20,21")]
+        wahlperiode: Vec<u16>,
+        /// Only MPs: exclude speeches given in a government role.
+        #[arg(long)]
+        exclude_government: bool,
     },
     /// Import the Zenodo CPP-BT `Reden_Gesamt` CSV/Parquet file (Phase 0).
     ImportZenodo {
@@ -214,7 +221,52 @@ fn main() -> Result<()> {
             );
             Ok(())
         }
-        Command::Report { .. } => not_implemented("report"),
+        Command::Report {
+            out,
+            wahlperiode,
+            exclude_government,
+        } => {
+            let mut conn = db::open(&db::db_path(&cli.data_dir))?;
+            analyze::compute(&mut conn)?;
+            let opts = analyze::SummaryOptions {
+                wahlperioden: wahlperiode,
+                min_tokens: 50,
+                exclude_government,
+                min_speakers: 5,
+                bootstrap_iters: 1000,
+            };
+            let groups = analyze::summarize(&conn, &opts)?;
+            let wo = words::WordsOptions {
+                top_n: 15,
+                min_count: 50,
+                prior_scale: 10_000.0,
+            };
+            let pw = words::distinctive(&conn, &opts, &wo)?;
+            let it_opts = analyze::SummaryOptions {
+                min_tokens: 0,
+                ..opts.clone()
+            };
+            let it = interactions::compute(&conn, &it_opts)?;
+            let source: String = conn.query_row(
+                "SELECT group_concat(DISTINCT source) || ', sessions up to ' || MAX(date) FROM speech",
+                [],
+                |r| r.get(0),
+            )?;
+            let out = out.unwrap_or_else(|| cli.data_dir.join("report.html"));
+            report::render(
+                &out,
+                &report::ReportInput {
+                    groups: &groups,
+                    opts: &opts,
+                    words: &pw,
+                    words_opts: &wo,
+                    interactions: &it,
+                    source_note: &source,
+                },
+            )?;
+            eprintln!("report written to {}", out.display());
+            Ok(())
+        }
         Command::ImportZenodo {
             file,
             min_wahlperiode,
