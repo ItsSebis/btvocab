@@ -1,0 +1,23 @@
+# Rust build output
+/target
+
+# Downloaded / generated data (large; reproducible via `btvocab fetch` / import-zenodo)
+/data/
+*.parquet
+*.sqlite
+*.sqlite3
+*.db
+*.zip
+
+# Generated outputs
+/metrics.csv
+/report.html
+
+# Secrets
+.env
+
+# Editors / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
