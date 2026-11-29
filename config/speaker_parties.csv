@@ -1,0 +1,71 @@
+speaker_id,speaker_name,party_group,party,confidence,note
+999990074,Svenja Schulze,SPD,SPD,high,Bundesministerin BMZ
+11004809,Heiko Maas,SPD,SPD,high,"Bundesminister Justiz (WP18), Auswärtiges (WP19-20)"
+999990119,Nancy Faeser,SPD,SPD,high,Bundesministerin des Innern
+999990120,Klara Geywitz,SPD,SPD,high,Bundesministerin Wohnen
+11003702,Dr. Volker Wissing,FDP,FDP,high,"RLP Staatsminister (2019-2021), then Bundesverkehrsminister; left FDP 2024-11-26, parteilos afterwards (speeches up to 2024-12-19 partly parteilos)"
+999990071,Franziska Giffey,SPD,SPD,high,Bundesfamilienministerin; later Berlin Regierende Bürgermeisterin
+999990093,Boris Pistorius,SPD,SPD,high,"Niedersachsen Innenminister (WP18-20), Bundesverteidigungsminister since 2023"
+999990002,Manuela Schwesig,SPD,SPD,high,Bundesfamilienministerin
+999990001,Heiko Maas,SPD,SPD,high,"Bundesminister Justiz (WP18), Auswärtiges (WP19-20)"
+999990121,Wolfgang Schmidt,SPD,SPD,high,"Chef des Bundeskanzleramts, Bundesminister für besondere Aufgaben"
+999990030,Dr. Johanna Wanka,CDU/CSU,CDU,medium,"Bundesbildungsministerin; was parteilos earlier as Brandenburg minister, CDU member since ca. 2010; from memory"
+11002140,Horst Seehofer,CDU/CSU,CSU,high,Bundesinnenminister
+999990083,Annegret Kramp-Karrenbauer,CDU/CSU,CDU,high,Bundesverteidigungsministerin
+11003023,Annegret Kramp-Karrenbauer,CDU/CSU,CDU,high,Bundesverteidigungsministerin
+999990073,Olaf Scholz,SPD,SPD,high,"Bundesfinanzminister, Vizekanzler"
+999990152,Karin Prien,CDU/CSU,CDU,high,Bundesbildungs-/Familienministerin
+11005543,Boris Pistorius,SPD,SPD,high,"Niedersachsen Innenminister (WP18-20), Bundesverteidigungsminister since 2023"
+999990072,Julia Klöckner,CDU/CSU,CDU,high,Bundeslandwirtschaftsministerin
+999990151,Dr. Stefanie Hubig,SPD,SPD,high,Bundesjustizministerin
+999990003,Dr. Johanna Wanka,CDU/CSU,CDU,medium,"Bundesbildungsministerin; was parteilos earlier as Brandenburg minister, CDU member since ca. 2010; from memory"
+999990153,Dr. Karsten Wildberger,parteilos,parteilos,medium,"Bundesdigitalminister; parteilos, nominated by CDU; from memory"
+999990075,Horst Seehofer,CDU/CSU,CSU,high,Bundesinnenminister
+999990112,Dr. Günter Krings,CDU/CSU,CDU,high,Parl. Staatssekretär BMI; CDU MdB
+999990127,Peter Beuth,CDU/CSU,CDU,high,Hessen Innenminister
+999990154,Dr. Wolfram Weimer,parteilos,parteilos,medium,"Kulturstaatsminister; parteilos, CDU-nominated; from memory"
+,Peter Altmaier,CDU/CSU,CDU,high,Bundesfinanzminister (kommissarisch 2017-18)/Kanzleramtschef; speaker_id missing in source
+999990006,Dr. Hans-Peter Bartels,SPD,SPD,high,Wehrbeauftragter; former SPD MdB
+999990116,Dr. Ralf Brauksiepe,CDU/CSU,CDU,high,Parl. Staatssekretär BMVg
+999990122,Anne Spiegel,BÜNDNIS 90/DIE GRÜNEN,Grüne,high,Bundesfamilienministerin
+999990078,Dr. Joachim Stamp,FDP,FDP,high,NRW Familien-/Integrationsminister
+999990125,Sven Schulze,CDU/CSU,CDU,high,"Sachsen-Anhalt Wirtschaftsminister, later Ministerpräsident"
+11001294,Karl-Josef Laumann,CDU/CSU,CDU,high,NRW Arbeits-/Gesundheitsminister
+999990013,Klaus-Dieter Fritsche,CDU/CSU,CSU,medium,Staatssekretär Bundeskanzleramt; CSU membership from memory
+999990050,Verena Bentele,,,low,Behindertenbeauftragte; party membership unsure
+999990051,Johannes Remmel,BÜNDNIS 90/DIE GRÜNEN,Grüne,high,NRW Umweltminister
+999990138,Dr. Roman Poseck,CDU/CSU,CDU,high,Hessen Innenminister
+11003610,Dr. Andreas Pinkwart,FDP,FDP,high,NRW Wirtschaftsminister
+999990038,Boris Pistorius,SPD,SPD,high,"Niedersachsen Innenminister (WP18-20), Bundesverteidigungsminister since 2023"
+999990041,Reinhold Gall,SPD,SPD,high,Baden-Württemberg Innenminister
+999990080,Jürgen Dusel,,,low,Behindertenbeauftragter; party membership unsure
+999990124,Annette Widmann-Mauz,CDU/CSU,CDU,high,Parl. Staatssekretärin BMG; CDU MdB
+999990146,Dr. Jörg Kukies,SPD,SPD,medium,Bundesfinanzminister Nov 2024; SPD member from memory
+999950000,Malu Dreyer,,SPD,high,"Bundesratspräsidentin, RLP Ministerpräsidentin; group left empty (Bundesrat role)"
+999951000,Dr. h. c. Joachim Gauck,,parteilos,high,Bundespräsident a. D.; group left empty
+999990040,Ralf Jäger,SPD,SPD,high,NRW Innenminister
+999990052,Dr. Norbert Walter-Borjans,SPD,SPD,high,NRW Finanzminister
+999990053,Michael Groschek,SPD,SPD,high,NRW Verkehrsminister
+999990055,Monika Heinold,BÜNDNIS 90/DIE GRÜNEN,Grüne,high,Schleswig-Holstein Finanzministerin
+999990059,Christian Pegel,SPD,SPD,high,Mecklenburg-Vorpommern Minister
+999990060,Dr. Till Backhaus,SPD,SPD,high,Mecklenburg-Vorpommern Agrarminister
+999990077,Martin Dulig,SPD,SPD,high,Sachsen Wirtschaftsminister
+999990079,Dr. Volker Wissing,FDP,FDP,high,"RLP Staatsminister (2019-2021), then Bundesverkehrsminister; left FDP 2024-11-26, parteilos afterwards (speeches up to 2024-12-19 partly parteilos)"
+999990091,Dr. Benjamin-Immanuel Hoff,DIE LINKE,Linke,high,Thüringen Minister/Chef Staatskanzlei
+999990098,Dr. Till Backhaus,SPD,SPD,high,Mecklenburg-Vorpommern Agrarminister
+999990100,Katja Meier,BÜNDNIS 90/DIE GRÜNEN,Grüne,high,Sachsen Justizministerin
+999990103,Georg Maier,SPD,SPD,high,Thüringen Innenminister
+999990111,Dr. Felix Klein,parteilos,parteilos,medium,Antisemitismusbeauftragter; parteilos from memory
+999990131,Dr. Jörg Steinbach,SPD,SPD,high,Brandenburg Wirtschaftsminister
+999990136,Daniela Behrens,SPD,SPD,high,Niedersachsen Innenministerin
+999990139,Thomas Schmidt,CDU/CSU,CDU,high,Sachsen Staatsminister (Landwirtschaft/Regionalentwicklung)
+999990140,Dr. Kristina Sinemus,parteilos,parteilos,medium,"Hessen Digitalministerin; parteilos, CDU-nominated (reviewed)"
+999990141,Dr. Mehmet Daimagüler,,,low,Antiziganismus-Beauftragter; party membership unsure
+999990143,Marion Gentges,CDU/CSU,CDU,high,Baden-Württemberg Justizministerin
+999990145,Christian Pegel,SPD,SPD,high,Mecklenburg-Vorpommern Minister
+999990238,Dr. Helmuth Markov,DIE LINKE,Linke,high,Brandenburg Finanzminister (2015)
+999990291,Olaf Lies,SPD,SPD,high,Niedersachsen Umweltminister (2015)
+999990325,Sven Morlok,FDP,FDP,high,Sachsen Wirtschaftsminister (2014)
+999990349,Reinhard Meyer,SPD,SPD,high,Mecklenburg-Vorpommern Wirtschaftsminister (2015)
+999990377,Heike Werner,DIE LINKE,Linke,high,Thüringen Sozialministerin (2015)
+999999986755,François de Rugy,,La République en Marche,medium,"Präsident Assemblée nationale (guest, 2018); group left empty"

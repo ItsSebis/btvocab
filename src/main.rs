@@ -1,10 +1,11 @@
 //! btvocab — analyze German Bundestag plenary speech vocabulary by party.
 //!
-//! See PLAN.md for the research notes and roadmap. All subcommands are
-//! currently stubs (Phase 0 scaffold).
+//! See PLAN.md for the research notes and roadmap, PROGRESS.md for status.
 
+mod db;
 mod metrics;
 mod text;
+mod zenodo;
 
 use std::path::PathBuf;
 
@@ -71,11 +72,31 @@ fn main() -> Result<()> {
         Command::Parse { .. } => not_implemented("parse"),
         Command::Analyze { .. } => not_implemented("analyze"),
         Command::Report { .. } => not_implemented("report"),
-        Command::ImportZenodo { file, .. } => {
+        Command::ImportZenodo {
+            file,
+            min_wahlperiode,
+        } => {
             if !file.exists() {
                 bail!("input file not found: {}", file.display());
             }
-            not_implemented("import-zenodo")
+            let db_path = db::db_path(&cli.data_dir);
+            let mut conn = db::open(&db_path)?;
+            eprintln!("importing {} → {}", file.display(), db_path.display());
+            let stats = zenodo::import(
+                &mut conn,
+                &file,
+                &zenodo::ImportOptions { min_wahlperiode },
+            )?;
+            eprintln!(
+                "read {} rows, imported {} speeches ({} skipped: WP < {}), {} comments, {} quotes\n",
+                stats.read,
+                stats.imported,
+                stats.skipped_wp,
+                min_wahlperiode,
+                stats.comments,
+                stats.quotes
+            );
+            zenodo::print_summary(&conn)
         }
     }
 }
