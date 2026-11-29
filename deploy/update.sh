@@ -19,8 +19,9 @@ log "parse archives"; "$BIN" fetch --archive --wahlperiode "$TEXT_WPS"; "$BIN" p
 log "export + assemble site"; BTVOCAB_WPS="$SITE_WPS" deploy/build-site.sh
 
 # Content hash of the site, ignoring the generation timestamp in meta.json.
-HASH=$( (cd build/site && find . -type f ! -name meta.json -print0 | sort -z | xargs -0 sha256sum;
-         python3 -c 'import json,sys; m=json.load(open("build/site/data/meta.json")); m.pop("generated",None); print(json.dumps(m,sort_keys=True))') | sha256sum | cut -c1-16)
+HASH=$( { (cd build/site && find . -type f ! -name meta.json -print0 | sort -z | xargs -0 sha256sum)
+          python3 -c 'import json; m=json.load(open("build/site/data/meta.json")); m.pop("generated",None); print(json.dumps(m,sort_keys=True))'
+        } | sha256sum | cut -c1-16)
 LAST=$(cat data/.last_site_hash 2>/dev/null || true)
 if [[ "$HASH" == "$LAST" && "${FORCE:-0}" != 1 ]]; then
   log "site unchanged ($HASH) — nothing to push"; exit 0
