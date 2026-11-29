@@ -514,6 +514,24 @@ async function pageMethod(v) {
 }
 
 /* ---------- page: Emotionen nach Thema ---------- */
+const EMO_DE = { negative: 'Negativ (gesamt)', positive: 'Positiv (gesamt)', anger: 'Ärger', fear: 'Angst', disgust: 'Ekel', sadness: 'Traurigkeit', joy: 'Freude', enthusiasm: 'Begeisterung', pride: 'Stolz', hope: 'Hoffnung' };
+function validationSection(V) {
+  if (!V) return null;
+  const P = (x) => `${fmt(100 * x.est, 0)} % (${fmt(100 * x.lo, 0)}–${fmt(100 * x.hi, 0)})`;
+  const parties = sortParties(V.parties.map((p) => p.party)).map((p) => V.parties.find((x) => x.party === p));
+  return h('section', {},
+    h('h2', { text: 'Wie gut misst das Wörterbuch?' }),
+    h('p', { class: 'sub', text: `Prüfung an ${fmt(V.n)} zufällig gezogenen Sätzen (je ein Satz aus einer Rede, gleich viele je Fraktion und Wahlperiode). Ein Sprachmodell (${V.model}) hat jeden Satz gelesen und die ausgedrückten Emotionen bestimmt; daneben steht, was das Wörterbuch im selben Satz findet. Anteil der Sätze mit mindestens einer negativen bzw. positiven Emotion, in Klammern das 95-%-Konfidenzintervall.` }),
+    table('Emotionen in Stichprobensätzen: Sprachmodell und Wörterbuch',
+      [{ label: 'Fraktion' }, { label: 'Sätze', right: true }, { label: 'negativ (Modell)', right: true }, { label: 'negativ (Wörterbuch)', right: true }, { label: 'positiv (Modell)', right: true }, { label: 'positiv (Wörterbuch)', right: true }],
+      parties.map((g) => [g.party, fmt(g.n), P(g.llm_neg), P(g.dict_neg), P(g.llm_pos), P(g.dict_pos)])),
+    h('details', { class: 'tbl' }, h('summary', { text: 'Übereinstimmung je Emotion' }),
+      table('Wörterbuch gemessen am Sprachmodell',
+        [{ label: 'Emotion' }, { label: 'Modell', right: true }, { label: 'Wörterbuch', right: true }, { label: 'Treffergenauigkeit', right: true }, { label: 'Erkennungsrate', right: true }, { label: 'Cohens κ', right: true }],
+        V.emotions.map((e) => [EMO_DE[e.emotion] || e.emotion, pct(e.llm), pct(e.dict), pct(e.precision), pct(e.recall), fmt(e.kappa, 2)])),
+      h('p', { class: 'note', text: 'Treffergenauigkeit: Anteil der Wörterbuch-Treffer, die auch das Modell sieht. Erkennungsrate: Anteil der vom Modell gesehenen Emotionen, die das Wörterbuch findet. Cohens κ: 1 = volle Übereinstimmung, 0 = nicht besser als Zufall.' })));
+}
+
 const MIN_CELL = 20; // party × topic cells with fewer speeches are left empty
 const MIN_COVERAGE = 0.5; // show results once half of the speeches have a topic
 async function pageTopics(v, params) {
@@ -530,7 +548,7 @@ async function pageTopics(v, params) {
   }
   const share = TE.coverage.speeches_labelled / Math.max(1, TE.coverage.speeches_total);
   if (share < MIN_COVERAGE) {
-    put(v, ...intro, h('p', { class: 'note', text: `Die Tagesordnungspunkte werden gerade von einem Sprachmodell Themen zugeordnet: bisher ${fmt(TE.coverage.titles_labelled)} von ${fmt(TE.coverage.titles_total)} (${pct(share)} der Reden). Ergebnisse erscheinen hier ab ${pct(MIN_COVERAGE)} Abdeckung. Emotionswerte ohne Themenvergleich: ` }, h('a', { href: '#/metriken?m=emo_negative', text: 'Kennzahl „Negative Emotionen“' })));
+    put(v, ...intro, validationSection(TE.validation), h('p', { class: 'note', text: `Die Tagesordnungspunkte werden gerade von einem Sprachmodell Themen zugeordnet: bisher ${fmt(TE.coverage.titles_labelled)} von ${fmt(TE.coverage.titles_total)} (${pct(share)} der Reden). Ergebnisse erscheinen hier ab ${pct(MIN_COVERAGE)} Abdeckung. Emotionswerte ohne Themenvergleich: ` }, h('a', { href: '#/metriken?m=emo_negative', text: 'Kennzahl „Negative Emotionen“' })));
     current = null;
     return;
   }
@@ -578,6 +596,7 @@ async function pageTopics(v, params) {
           parties.map((p) => { const a = W.adjusted.find((x) => x.party === p);
             return [p, fmt(a.neg.est, 2), range(a.neg.lo, a.neg.hi, 2), fmt(a.pos.est, 2), range(a.pos.lo, a.pos.hi, 2), a.hot_share == null ? '–' : pct(a.hot_share), fmt(a.speeches)]; })),
         downloads('topic_emotion.csv')),
+      validationSection(TE.validation),
       h('section', { class: 'box' },
         h('h2', { text: 'Zur Einordnung' }),
         h('ul', {},

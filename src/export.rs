@@ -256,7 +256,12 @@ pub fn export(conn: &Connection, out: &Path, o: &ExportOptions) -> Result<()> {
     let te = crate::llmjobs::topic_emotion(conn, &model, &te_wps, o.bootstrap_iters)?;
     let (tj, tc) = (dir.join("topic_emotion.json"), dir.join("topic_emotion.csv"));
     if te.titles_labelled > 0 && !te_wps.is_empty() {
-        write_json(&tj, &crate::llmjobs::to_json(&te))?;
+        let mut j = crate::llmjobs::to_json(&te);
+        let v = crate::llmjobs::emotion_validation(conn, &model)?;
+        if v.n >= 500 {
+            j["validation"] = crate::llmjobs::validation_json(&v);
+        }
+        write_json(&tj, &j)?;
         crate::llmjobs::write_csv(&tc, &te)?;
     } else {
         let _ = std::fs::remove_file(&tj);

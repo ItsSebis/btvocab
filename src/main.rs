@@ -256,6 +256,8 @@ enum LlmCmd {
     },
     /// Progress per task and model.
     Status,
+    /// Emotion validation: dictionary vs LLM labels on the sample, per party (no API calls).
+    Validate,
     /// Cost and duration estimates for --model (full job and monthly updates), from measured usage.
     Cost {
         #[arg(long, default_value = "topics,emotions")]
@@ -457,6 +459,10 @@ fn main() -> Result<()> {
                     Ok(())
                 }
                 LlmCmd::Status => llmjobs::print_status(&conn),
+                LlmCmd::Validate => {
+                    llmjobs::print_validation(&llmjobs::emotion_validation(&conn, &model)?);
+                    Ok(())
+                }
             }
         }
         Command::TopicEmotion { wahlperiode, model } => {

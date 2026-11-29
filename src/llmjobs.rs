@@ -987,3 +987,125 @@ pub fn print_costs(conn: &Connection, task: Task, models: &[&str]) -> Result<()>
     println!("  (estimates assume the measured tokens per item hold for the whole corpus; ± 30 % is realistic)");
     Ok(())
 }
+
+// ---------- emotion validation: dictionary vs LLM on the fixed sample ----------
+
+/// Wilson 95 % interval for a proportion.
+fn wilson(k: usize, n: usize) -> (f64, f64, f64) {
+    if n == 0 {
+        return (f64::NAN, f64::NAN, f64::NAN);
+    }
+    let (k, n, z) = (k as f64, n as f64, 1.96f64);
+    let p = k / n;
+    let d = 1.0 + z * z / n;
+    let c = (p + z * z / (2.0 * n)) / d;
+    let h = z * ((p * (1.0 - p) + z * z / (4.0 * n)) / n).sqrt() / d;
+    (p, c - h, c + h)
+}
+
+pub struct EmoGroup {
+    pub party: String,
+    pub n: usize,
+    /// (share, lo, hi) of sentences with any negative / positive emotion
+    pub llm_neg: (f64, f64, f64),
+    pub dict_neg: (f64, f64, f64),
+    pub llm_pos: (f64, f64, f64),
+    pub dict_pos: (f64, f64, f64),
+}
+
+pub struct EmoValidation {
+    pub model: String,
+    pub n: usize,
+    pub groups: Vec<EmoGroup>,
+    /// per emotion + "negative"/"positive": (LLM share, dict share, dict precision, dict recall, κ)
+    pub per_emotion: Vec<(String, f64, f64, f64, f64, f64)>,
+}
+
+pub fn emotion_validation(conn: &Connection, model: &str) -> Result<EmoValidation> {
+    let lab = labels(conn, Task::Emotion, model)?;
+    let rows: Vec<(String, String, String)> = conn
+        .prepare("SELECT id, party, dict_labels FROM emo_sample")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let rows: Vec<(&str, &str, &str, &str)> = rows
+        .iter()
+        .filter_map(|(id, p, d)| lab.get(id).map(|l| (id.as_str(), p.as_str(), d.as_str(), l.as_str())))
+        .collect();
+    let neg = &EMOTIONS[..4];
+    let pos = &EMOTIONS[4..];
+    let mut by: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
+    for (_, p, d, l) in &rows {
+        by.entry(p).or_default().push((d, l));
+    }
+    let groups = by
+        .into_iter()
+        .map(|(p, v)| {
+            let n = v.len();
+            let c = |f: &dyn Fn(&(&str, &str)) -> bool| wilson(v.iter().filter(|x| f(x)).count(), n);
+            EmoGroup {
+                party: p.to_string(),
+                n,
+                llm_neg: c(&|(_, l)| group_has(l, neg)),
+                dict_neg: c(&|(d, _)| group_has(d, neg)),
+                llm_pos: c(&|(_, l)| group_has(l, pos)),
+                dict_pos: c(&|(d, _)| group_has(d, pos)),
+            }
+        })
+        .collect();
+    let mut per_emotion = Vec::new();
+    let mut checks: Vec<(String, Box<dyn Fn(&str) -> bool>)> = vec![
+        ("negative".into(), Box::new(move |s: &str| group_has(s, neg))),
+        ("positive".into(), Box::new(move |s: &str| group_has(s, pos))),
+    ];
+    for e in EMOTIONS {
+        checks.push((e.to_string(), Box::new(move |s: &str| has(s, e))));
+    }
+    for (name, f) in checks {
+        let (mut tp, mut fp, mut fneg, mut ll, mut dd) = (0usize, 0usize, 0usize, 0usize, 0usize);
+        let mut pairs = Vec::new();
+        for (_, _, d, l) in &rows {
+            let (a, b) = (f(l), f(d));
+            ll += usize::from(a);
+            dd += usize::from(b);
+            tp += usize::from(a && b);
+            fp += usize::from(!a && b);
+            fneg += usize::from(a && !b);
+            pairs.push((a.to_string(), b.to_string()));
+        }
+        let n = rows.len().max(1) as f64;
+        per_emotion.push((
+            name,
+            ll as f64 / n,
+            dd as f64 / n,
+            tp as f64 / (tp + fp).max(1) as f64,
+            tp as f64 / (tp + fneg).max(1) as f64,
+            kappa(&pairs).unwrap_or(f64::NAN),
+        ));
+    }
+    Ok(EmoValidation { model: model.to_string(), n: rows.len(), groups, per_emotion })
+}
+
+pub fn print_validation(v: &EmoValidation) {
+    println!("emotion validation: {} sample sentences labelled by {} (MPs, WP 18–21, one sentence per speech)", v.n, v.model);
+    println!("\n  share of sentences with any negative / positive emotion (95 % CI)");
+    println!("  {:<24} {:>5}  {:>20} {:>20}   {:>20} {:>20}", "party", "n", "negative: LLM", "dictionary", "positive: LLM", "dictionary");
+    let f = |x: (f64, f64, f64)| format!("{:>4.1} % [{:>4.1}–{:>4.1}]", 100.0 * x.0, 100.0 * x.1, 100.0 * x.2);
+    for g in &v.groups {
+        println!("  {:<24} {:>5}  {:>20} {:>20}   {:>20} {:>20}", g.party, g.n, f(g.llm_neg), f(g.dict_neg), f(g.llm_pos), f(g.dict_pos));
+    }
+    println!("\n  dictionary vs LLM (LLM as reference)");
+    println!("  {:<12} {:>8} {:>8} {:>10} {:>8} {:>6}", "emotion", "LLM %", "dict %", "precision", "recall", "κ");
+    for (e, l, d, p, r, k) in &v.per_emotion {
+        println!("  {:<12} {:>7.1} {:>8.1} {:>9.0} % {:>6.0} % {:>6.2}", e, 100.0 * l, 100.0 * d, 100.0 * p, 100.0 * r, k);
+    }
+}
+
+pub fn validation_json(v: &EmoValidation) -> Value {
+    let t = |x: (f64, f64, f64)| json!({"est": x.0, "lo": x.1, "hi": x.2});
+    json!({
+        "model": v.model, "n": v.n,
+        "parties": v.groups.iter().map(|g| json!({"party": g.party, "n": g.n,
+            "llm_neg": t(g.llm_neg), "dict_neg": t(g.dict_neg), "llm_pos": t(g.llm_pos), "dict_pos": t(g.dict_pos)})).collect::<Vec<_>>(),
+        "emotions": v.per_emotion.iter().map(|(e, l, d, p, r, k)| json!({"emotion": e, "llm": l, "dict": d, "precision": p, "recall": r, "kappa": k})).collect::<Vec<_>>(),
+    })
+}
