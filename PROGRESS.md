@@ -55,7 +55,7 @@ Plan: see PLAN.md. Data notes: docs/zenodo-cpp-bt.md.
 - Pushed to GitHub (user: old commit authors don't matter). Push after each milestone from now on.
 - [x] docs/findings-afd-mtld.md: AfD MTLD lead robust to length, topic (within-TOP +12..+17), speakers; mechanism = fewer function words, far fewer "wir", more evaluative coinages/rare words, rhetorical register; Linke same profile. Proposed website explainer + new cheap metrics (function-word share, wir/Sie rate, rare words, rhetorical questions) — not yet implemented.
 - [x] Budget estimates in docs/factcheck-emotion.md §3 (measured corpus sizes; scenarios $0 / ≈$20 Haiku / ≈$710 Opus for WP 18–21; full corpus ≈$70 / ≈$2,650; human review is the real cost). User: plan only for now; Anthropic API key "soon".
-- [ ] Segmenter milestone 1 (WP 14–18 + validate-text): delegated (default-model agent, worktree `worktree-agent-*`); if lost, redo from docs/historical.md
+- [ ] Segmenter milestone 1 (WP 14–18 + validate-text): agent hit usage limit mid-work; WIP checkpoint committed on branch `worktree-agent-a179c713c87077a73` (src/oldtext.rs ~1.7k lines, src/textarchive.rs); resumed. If lost: continue from that branch, not from scratch
 
 ## Next
 - [ ] Historical WP 1–17: implement docs/historical.md plan (oldtext.rs segmenter, validate on WP 18 archive text vs WP 18 XML)
