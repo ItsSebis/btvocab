@@ -5,6 +5,8 @@
 mod analyze;
 mod comments;
 mod db;
+mod dip;
+mod fetch;
 mod interactions;
 mod metrics;
 mod report;
@@ -32,14 +34,20 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Sync plenary protocols (DIP API discovery → XML files in <data-dir>/raw).
+    /// Sync plenary protocols: DIP discovery → official XML in <data-dir>/raw/xml (incremental).
     Fetch {
-        /// Only fetch this Wahlperiode (e.g. 20). Default: WP 19 onward.
+        /// Wahlperioden: list and/or ranges, e.g. "19-21" or "1-18,20".
+        #[arg(long, default_value = "19-21")]
+        wahlperiode: String,
+        /// Re-download files even if unchanged.
         #[arg(long)]
-        wahlperiode: Option<u16>,
-        /// Only fetch protocols updated since this date (YYYY-MM-DD).
+        force: bool,
+        /// Parallel downloads.
+        #[arg(long, default_value_t = 4)]
+        jobs: usize,
+        /// Download whole-WP archives (ppNN.zip) instead, for older WPs (e.g. --archive --wahlperiode 1-18).
         #[arg(long)]
-        since: Option<String>,
+        archive: bool,
     },
     /// Parse downloaded protocol XML into speeches + comments.
     Parse {
@@ -135,7 +143,32 @@ enum Command {
 fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
-        Command::Fetch { .. } => not_implemented("fetch"),
+        Command::Fetch {
+            wahlperiode,
+            force,
+            jobs,
+            archive,
+        } => {
+            let wps = parse_wp_list(&wahlperiode)?;
+            if archive {
+                return fetch::fetch_archives(&cli.data_dir, &wps, force);
+            }
+            let conn = db::open(&db::db_path(&cli.data_dir))?;
+            let st = fetch::fetch(
+                &conn,
+                &cli.data_dir,
+                &fetch::FetchOptions {
+                    wahlperioden: wps,
+                    force,
+                    jobs,
+                },
+            )?;
+            eprintln!(
+                "listed {} protocols: {} downloaded, {} unchanged, {} XML not yet published, {} errors",
+                st.listed, st.downloaded, st.unchanged, st.not_yet, st.errors
+            );
+            Ok(())
+        }
         Command::Parse { .. } => not_implemented("parse"),
         Command::Analyze {
             wahlperiode,
@@ -295,6 +328,26 @@ fn main() -> Result<()> {
             zenodo::print_summary(&conn)
         }
     }
+}
+
+/// Parse "19-21", "1-18,20" into a sorted list of Wahlperioden.
+fn parse_wp_list(s: &str) -> Result<Vec<u16>> {
+    let mut out = Vec::new();
+    for part in s.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        match part.split_once('-') {
+            Some((a, b)) => {
+                let (a, b): (u16, u16) = (a.trim().parse()?, b.trim().parse()?);
+                if a > b {
+                    bail!("bad range {part}");
+                }
+                out.extend(a..=b);
+            }
+            None => out.push(part.parse()?),
+        }
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
 }
 
 fn not_implemented(cmd: &str) -> Result<()> {

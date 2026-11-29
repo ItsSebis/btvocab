@@ -45,10 +45,10 @@ CREATE TABLE IF NOT EXISTS protocol (
     pdf_url       TEXT,
     xml_url       TEXT,
     xml_path      TEXT,                  -- relative to data dir
-    xml_sha256    TEXT,
+    xml_hash      TEXT,                  -- "<len>:<fnv1a64 hex>" for change detection
     fetched_at    TEXT,                  -- when the XML was downloaded
     fetched_updated TEXT,                -- dip_updated value at download time
-    parsed_sha256 TEXT,                  -- xml_sha256 at last successful parse
+    parsed_hash   TEXT,                  -- xml_hash at last successful parse
     status        TEXT,                  -- 'pending' | 'ok' | 'no_xml_yet' | 'error: …'
     PRIMARY KEY (wahlperiode, session)
 ) WITHOUT ROWID;

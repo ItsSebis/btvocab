@@ -34,7 +34,7 @@ Plan: see PLAN.md. Data notes: docs/zenodo-cpp-bt.md.
 ## In progress (Phase 1)
 - [x] Schema v2 (5f277ad): speech.id = 'zen:'/'xml:' + rede_id; `rede_id`, `top_id`, `top_title`; `protocol` table; old DBs auto-rebuilt (PRAGMA user_version). Analysis prefers source 'bt-xml' over Zenodo for the same rede_id.
 - [ ] `src/xmlparse.rs` official XML parser: delegated to sonnet in worktree (branch `worktree-agent-*`; if session died: `git branch --list 'worktree-agent-*'`, review + merge if tests pass, else redo from spec: Protocol/Speech/Segment{Main,Chair,Other}, main_text(), skip vorspann/rednerliste, include anlagen speeches)
-- [ ] `src/dip.rs` + `fetch` (main session): key resolution, DIP plenarprotokoll listing, XML download to data/raw/xml/WW/WWNNN.xml, protocol table, incremental
+- [x] `src/dip.rs` + `fetch`: key resolution with auto-refresh on 401 (tested with a bogus cached key), DIP listing (cursor paging), XML → data/raw/xml/WW/WWNNN.xml, `protocol` table, incremental via DIP `aktualisiert` (2nd run: 565 unchanged). WP 19–21: 566 protocols (239/214/113), 489 MB, ~7 s; 21/113 'no_xml_yet'. `fetch --archive --wahlperiode 1-18` for ppNN.zip.
 - [ ] `parse` command: XML → speech/comment/quote (source 'bt-xml'), reuse normalize_role/role_kind/infer_parties
 - [ ] validate XML vs Zenodo by rede_id (WP 19–21 overlap)
 
