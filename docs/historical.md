@@ -119,7 +119,7 @@ entry → name-based key; party from Stammdaten or the curated `config/speaker_p
 
 ### Party families for era comparisons
 Keep the original label per speech; add a `party_family` mapping for trends: Union (CDU, CSU,
-CDU/CSU), SPD, FDP (FDP, F.D.P., FVP?), Grüne (GRÜNE, Bündnis 90/GRÜNE, BÜNDNIS 90/DIE GRÜNEN),
+CDU/CSU), SPD, FDP (FDP, F.D.P.; the FVP split from the FDP in 1956 and stays separate), Grüne (GRÜNE, Bündnis 90/GRÜNE, BÜNDNIS 90/DIE GRÜNEN),
 PDS/Linke (Gruppe der PDS, PDS/Linke Liste, PDS, DIE LINKE), AfD, BSW, Kleinparteien 1949–61
 (KPD, DP, Z, BP, WAV, FU, BHE/GB/BHE, DRP — shown individually where n is large enough), fraktionslos.
 
