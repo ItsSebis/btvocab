@@ -140,7 +140,7 @@ impl TextStats {
 
 /// Bump when the segmentation output changes; `parse --archive` re-parses archives parsed with
 /// an older version.
-pub const SEGMENTER_VERSION: u32 = 3;
+pub const SEGMENTER_VERSION: u32 = 4;
 
 // ---------------------------------------------------------------------------------------------
 // Era-dependent layout
@@ -1341,6 +1341,54 @@ fn segment(lines: &[String], layout: Layout, stats: &mut TextStats) -> (Vec<Turn
 // ---------------------------------------------------------------------------------------------
 // Step 9: agenda items
 
+/// Token (`Punkt`, `Tagesordnungspunkt`, `Zusatzpunkt` …) plus number in a chair paragraph:
+/// the agenda id and the byte offset just after the number token.
+fn top_call(p: &str) -> Option<(String, usize)> {
+    let mut toks: Vec<(usize, &str)> = Vec::new();
+    let mut start = None;
+    for (i, c) in p.char_indices() {
+        if c.is_whitespace() {
+            if let Some(st) = start.take() {
+                toks.push((i, &p[st..i]));
+            }
+        } else if start.is_none() {
+            start = Some(i);
+        }
+    }
+    if let Some(st) = start {
+        toks.push((p.len(), &p[st..]));
+    }
+    // The call is in the last sentence that names an item (`Damit ist Punkt 5 erledigt. Ich rufe
+    // Punkt 6 auf:`); within it the first item counts (`Punkte 3 und 4`).
+    let mut sent = 0;
+    let mut found: Option<(usize, String, usize)> = None;
+    for (k, (_, t)) in toks.iter().enumerate() {
+        if k > 0 {
+            let prev = toks[k - 1].1;
+            let abbr = ["Dr.", "Nr.", "Abs.", "Art.", "Prof.", "Nrn.", "Ziff.", "vom", "v."].contains(&prev);
+            if prev.ends_with(['.', '!', '?', ':']) && !abbr && t.starts_with(|c: char| c.is_uppercase()) {
+                sent += 1;
+            }
+        }
+        let t = t.trim_matches(|c: char| !c.is_alphanumeric());
+        let label = match t {
+            "Tagesordnungspunkt" | "Tagesordnungspunkte" | "Punkt" | "Punkte" => "Tagesordnungspunkt",
+            "Zusatzpunkt" | "Zusatzpunkte" | "Zusatztagesordnungspunkt" => "Zusatztagesordnungspunkt",
+            _ => continue,
+        };
+        if let Some((end, raw)) = toks.get(k + 1) {
+            let n = raw.trim_matches(|c: char| !c.is_alphanumeric());
+            let end = end - (raw.len() - raw.trim_end_matches(|c: char| !c.is_alphanumeric()).len());
+            if !n.is_empty() && (n.chars().all(|c| c.is_ascii_digit()) || n.chars().all(|c| "IVX".contains(c)))
+                && found.as_ref().is_none_or(|(s, _, _)| *s < sent)
+            {
+                found = Some((sent, format!("{label} {n}"), end));
+            }
+        }
+    }
+    found.map(|(_, id, end)| (id, end))
+}
+
 /// `Ich rufe den Tagesordnungspunkt 36 auf:` → `Tagesordnungspunkt 36`;
 /// `Zusatzpunkt 3` → `Zusatztagesordnungspunkt 3` (XML naming).
 fn top_from_text(p: &str) -> Option<String> {
@@ -1349,22 +1397,279 @@ fn top_from_text(p: &str) -> Option<String> {
     if !(calls || cont) {
         return None;
     }
-    let toks: Vec<&str> = p.split_whitespace().collect();
-    for (k, t) in toks.iter().enumerate() {
-        let t = t.trim_matches(|c: char| !c.is_alphanumeric());
-        let label = match t {
-            "Tagesordnungspunkt" | "Tagesordnungspunkte" | "Punkt" | "Punkte" => "Tagesordnungspunkt",
-            "Zusatzpunkt" | "Zusatzpunkte" | "Zusatztagesordnungspunkt" => "Zusatztagesordnungspunkt",
-            _ => continue,
-        };
-        if let Some(n) = toks.get(k + 1) {
-            let n = n.trim_matches(|c: char| !c.is_alphanumeric());
-            if !n.is_empty() && (n.chars().all(|c| c.is_ascii_digit()) || n.chars().all(|c| "IVX".contains(c))) {
-                return Some(format!("{label} {n}"));
+    top_call(p).map(|(id, _)| id)
+}
+
+/// Longest title (chars) kept.
+const TITLE_MAX: usize = 500;
+
+/// Strings that end an agenda title inside a paragraph (what follows is a reporter list,
+/// referral proposal or chair speech).
+const TITLE_CUTS: &[&str] = &[
+    "Berichterstatt",
+    " Überweisungsvorschlag",
+    " Überweisung im vereinfachten",
+    " Nach einer interfraktionellen",
+    " Nach einer Vereinbarung",
+    " Interfraktionell",
+    " Das Wort ",
+    " Ich eröffne",
+    " Ich rufe ",
+    " Wir kommen",
+    " Es handelt sich",
+    " Hierzu ",
+    " Dazu ",
+    " Redetext",
+];
+
+/// Cut `s` at a `— Drucksache …` mark or any `TITLE_CUTS` marker. Returns the head and whether
+/// the title ended inside `s`.
+fn cut_title(s: &str) -> (&str, bool) {
+    let mut end = s.len();
+    let mut cut = false;
+    if let Some(i) = drucksache_cut(s) {
+        end = i;
+        cut = true;
+    }
+    // `(Drucksache 454)`, `(Nr. 3350 der Drucksachen)`, `(Nrn. 3199, 3025 der Drucksachen, Umdruck …)`
+    let mut from = 0;
+    while let Some(i) = s[from..].find('(') {
+        let i = from + i;
+        let inner = &s[i + 1..s[i..].find(')').map_or(s.len(), |c| i + c)];
+        if (inner.starts_with("Drucksache") || (inner.starts_with("Nr") && inner.contains("Drucksache"))) && i > 0 && i < end {
+            end = i;
+            cut = true;
+            break;
+        }
+        from = i + 1;
+    }
+    for m in TITLE_CUTS {
+        if let Some(i) = s.find(m) {
+            if i > 0 && i < end {
+                end = i;
+                cut = true;
             }
         }
     }
+    (s[..end].trim_end_matches(|c: char| c.is_whitespace() || c == ',' || c == ':' || c == '—' || c == '–'), cut)
+}
+
+/// Byte offset of a `— Drucksache …` mark (dash before the word, or paragraph start).
+fn drucksache_cut(s: &str) -> Option<usize> {
+    let mut from = 0;
+    while let Some(i) = s[from..].find("Drucksache") {
+        let i = from + i;
+        let before = s[..i].trim_end();
+        // The dash may be lost in the text; a double space then marks the spot.
+        let dashless = s[..i].ends_with("  ") || s[..i].ends_with('\t');
+        if before.is_empty() || before.ends_with(['—', '–', '-']) || dashless {
+            return Some(before.trim_end_matches(['—', '–', '-']).trim_end().len());
+        }
+        from = i + 10;
+    }
     None
+}
+
+/// Paragraph that is only a Drucksache reference (`— Drucksache V/4149 —`, `Drucksachen 8/153`).
+fn is_drucksache_line(q: &str) -> bool {
+    q.trim_start_matches(['—', '–', '-', ' ']).starts_with("Drucksache")
+}
+
+/// Openings of chair speech (never part of an agenda title).
+fn chair_speech_start(q: &str) -> bool {
+    const STARTS: &[&str] = &[
+        "Ich ", "Wir ", "Das Wort", "Das Haus", "Das ist", "Meine", "Liebe", "Sehr ", "Herr ", "Frau ", "Wird ", "Ist ",
+        "Bitte", "Zur ", "Zu ", "Die Aussprache", "Der Ältestenrat", "Es ", "Dann ", "Nun", "Damit", "Zunächst",
+        "Wer ", "Wortmeldungen", "Keine ", "Weitere", "Wünscht", "Darf ", "Interfraktionell", "Einverstanden",
+        "Nach einer", "Die Fraktion", "Das Präsidium", "Der Ausschuß", "Der Ausschuss", "Hierzu", "Dazu",
+        "Unterbrechung", "Abstimmung", "Kolleginnen", "Verehrte",
+    ];
+    let q = q.trim_start();
+    STARTS.iter().any(|s| q.starts_with(s))
+}
+
+/// Openers of real agenda titles; needed for weak (colon-less) calls.
+fn title_start(q: &str) -> bool {
+    const STARTS: &[&str] = &[
+        "Beratung", "Erste ", "Zweite ", "Dritte ", "Fragestunde", "Aktuelle Stunde", "Befragung", "Regierungserklärung",
+        "Abgabe", "Antrag", "Entwurf", "Unterrichtung", "Bericht", "Wahl", "Eidesleistung", "Mündliche", "Schriftliche",
+        "Große Anfrage", "Kleine Anfrage", "Aussprache", "Vereidigung", "Erklärung", "Gesetz", "Verordnung",
+        "Sammelübersicht", "Ergänzung", "Änderung", "Tätigkeitsbericht", "Fortsetzung", "Vereinbarte Debatte",
+        "Debatte", "Konstituierung", "Feststellung",
+    ];
+    STARTS.iter().any(|s| q.starts_with(s))
+}
+
+/// Drop a footnote marker (`2)`, `*)`) glued to the colon of a call.
+fn strip_footnote(q: &str) -> &str {
+    let mut it = q.char_indices();
+    match (it.next(), it.next()) {
+        (Some((_, a)), Some((i, ')'))) if a.is_ascii_digit() || a == '*' => q[i + 1..].trim_start(),
+        _ => q,
+    }
+}
+
+/// Strip a leading page number (`12752 3 a) Erste …`) and a `3.` / `a)` / `ZP 11` enumerator.
+fn strip_enumerator(q: &str) -> &str {
+    let mut q = q.trim();
+    // `ZP 11 Beratung …`, `ZP1 Beratung …`
+    if let Some((a, rest)) = q.split_once(' ') {
+        if a.starts_with("ZP") && a[2..].chars().all(|c| c.is_ascii_digit()) {
+            q = rest.trim_start();
+            if a.len() == 2 {
+                if let Some((n, rest2)) = q.split_once(' ') {
+                    if n.chars().all(|c| c.is_ascii_digit()) {
+                        q = rest2.trim_start();
+                    }
+                }
+            }
+        }
+    }
+    if let Some((a, rest)) = q.split_once(' ') {
+        if (4..=6).contains(&a.len()) && a.chars().all(|c| c.is_ascii_digit()) {
+            q = rest.trim_start();
+        }
+    }
+    if let Some((a, rest)) = q.split_once(' ') {
+        let a_ok = (a.ends_with(')') || a.ends_with('.')) && a.chars().count() <= 4;
+        if a_ok && !rest.is_empty() {
+            q = rest.trim_start();
+            if let Some((b, rest2)) = q.split_once(' ') {
+                if b.ends_with(')') && b.chars().count() <= 4 {
+                    q = rest2.trim_start();
+                }
+            }
+        }
+    }
+    q
+}
+
+/// Title of the agenda item called in `paras[k]` (`top_end` = byte offset after the number there).
+/// Looks at the text after the call in the same paragraph and at the following paragraphs.
+fn agenda_title(paras: &[&String], k: usize, top_end: usize) -> Option<String> {
+    let p = paras[k];
+    // The call sentence: from the sentence start before the number token to the paragraph end.
+    let before = &p[..top_end];
+    let sent_start = before
+        .rmatch_indices(['.', '!', '?', ':', '—', '–'])
+        .map(|(i, m)| i + m.len())
+        .find(|&i| before[i..].trim_start().starts_with(|c: char| c.is_uppercase()))
+        .unwrap_or(0);
+    let pre = &before[sent_start..];
+    let after = &p[top_end..];
+    let callseg = format!("{pre}{}", after.split(':').next().unwrap_or(""));
+    let bare = matches!(pre.trim_end().rsplit_once(' ').map_or("", |(a, _)| a.trim()), "Tagesordnungspunkt" | "Zusatzpunkt" | "Punkt" | "Zusatztagesordnungspunkt" | "ZP");
+    let is_call = (bare || ["rufe", "aufge", "fort mit", "fahren fort", "kommen", "komme", "beginnen", "setzen", "folgt", "behandelt werden"].iter().any(|c| callseg.contains(c)))
+        && !pre.contains("bstimm")
+        && !after.starts_with(" haben");
+    if !is_call {
+        return None;
+    }
+    // Call formula: ends with a colon after the number (strong) or with `auf` / `zur` (weak).
+    let colon = after.find(':').filter(|&ci| after[..ci].chars().count() < 60 && !after[..ci].contains(['.', '?']));
+    let last_word = after.trim_end_matches(['.', ' ']).rsplit(' ').next().unwrap_or("");
+    let (rest, strong) = match colon {
+        Some(ci) => (strip_footnote(after[ci + 1..].trim()), true),
+        None if p.trim_end().ends_with(':') && (pre.contains("rufe") || pre.contains("komme")) => ("", true),
+        None if matches!(last_word, "auf" | "zur" | "zum") => ("", false),
+        None => return None,
+    };
+    collect_title(paras, k, rest, strong)
+}
+
+/// Calls without an item number (`Ich rufe auf:` / `Ich komme zur` + `Fragestunde`): the title of
+/// the item that is called, if the following paragraphs open with a real title.
+fn numberless_title(paras: &[&String], k: usize) -> Option<String> {
+    let p = paras[k].trim_end();
+    let last_sentence = p.rsplit(['.', '!', '?']).next().unwrap_or(p);
+    let call = (p.ends_with("auf:") || p.ends_with("auf :")) && last_sentence.contains("rufe") && !last_sentence.contains("Frage")
+        || (p.ends_with(" zur") || p.ends_with(" zum")) && last_sentence.contains("komme") && p.chars().count() < 80;
+    if !call || !paras.get(k + 1).is_some_and(|q| title_start(strip_enumerator(q))) {
+        return None;
+    }
+    collect_title(paras, k, "", false)
+}
+
+/// Collect an agenda title: `rest` is the text after the call on the call line; the following
+/// paragraphs of the chair turn continue it. `strong` calls (ending in a colon) accept any
+/// paragraph that is not chair speech; weak ones need a title opening.
+fn collect_title(paras: &[&String], k: usize, rest: &str, strong: bool) -> Option<String> {
+    let mut pieces: Vec<String> = Vec::new();
+    let mut closed = false;
+    if !rest.is_empty() {
+        let rest = strip_enumerator(rest);
+        if chair_speech_start(rest) || rest.chars().count() < 3 {
+            return None;
+        }
+        let (head, cut) = cut_title(rest);
+        if !head.is_empty() {
+            pieces.push(head.to_string());
+        }
+        closed = cut;
+    }
+    if !closed {
+        // Following paragraphs: up to the Drucksache line when one is close, otherwise the first
+        // paragraph plus lowercase continuations.
+        let window: Vec<&str> = paras.iter().skip(k + 1).take(7).map(|q| strip_enumerator(q)).collect();
+        let dr = window.iter().position(|q| drucksache_cut(q).is_some());
+        let bulk_ok = |upto: usize| {
+            window[..upto].iter().all(|q| !q.is_empty() && !chair_speech_start(q) && q.chars().count() < 700)
+        };
+        let first_ok = |q: &str| !q.is_empty() && !chair_speech_start(q) && (strong || title_start(q));
+        match dr {
+            Some(d) if (d > 0 || !pieces.is_empty() || drucksache_cut(window[0]).is_some_and(|i| i > 0))
+                && bulk_ok(if drucksache_cut(window[d]).is_some_and(|i| i > 0) { d + 1 } else { d }) =>
+            {
+                if pieces.is_empty() && !first_ok(window[0]) {
+                    return None;
+                }
+                for q in &window[..=d] {
+                    let (head, cut) = cut_title(q);
+                    if !head.is_empty() {
+                        pieces.push(head.to_string());
+                    }
+                    if cut {
+                        break;
+                    }
+                }
+            }
+            _ => {
+                let mut it = window.iter().copied();
+                if pieces.is_empty() {
+                    let q = it.next()?;
+                    if !first_ok(q) {
+                        return None;
+                    }
+                    let (head, cut) = cut_title(q);
+                    pieces.push(head.to_string());
+                    closed = cut;
+                }
+                if !closed {
+                    for q in it {
+                        let lower = q.starts_with(|c: char| c.is_lowercase()) || q.starts_with("betr");
+                        if !lower || is_drucksache_line(q) {
+                            break;
+                        }
+                        let (head, cut) = cut_title(q);
+                        pieces.push(head.to_string());
+                        if cut {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut title = String::new();
+    for q in &pieces {
+        join_wrapped(&mut title, q);
+    }
+    let title = collapse_ws(&title);
+    let title = title.trim().trim_end_matches([',', ':', ';', '—', '–', '-']).trim();
+    if title.chars().count() < 3 {
+        return None;
+    }
+    Some(title.chars().take(TITLE_MAX).collect())
 }
 
 fn is_question_time(s: &str) -> bool {
@@ -1438,6 +1743,8 @@ struct Assembler<'a> {
     in_anlage: bool,
     top_id: Option<String>,
     top_title: Option<String>,
+    /// Titles from the table of contents, used when the call itself gave none.
+    toc: std::collections::HashMap<String, String>,
     question_time: bool,
     out: Vec<Speech>,
 }
@@ -1464,9 +1771,14 @@ impl Assembler<'_> {
             if let Some(id) = top_from_text(p) {
                 changed = true;
                 self.top_id = Some(id);
-                let title = paras.get(k + 1).filter(|_| p.trim_end().ends_with(':')).map(|s| s.to_string());
-                self.top_title = title.map(|s| s.chars().take(500).collect());
+                let end = top_call(p).map_or(0, |(_, e)| e);
+                self.top_title = agenda_title(&paras, k, end);
                 self.question_time = is_question_time(p) || paras.get(k + 1).is_some_and(|n| is_question_time(n));
+            } else if let Some(title) = numberless_title(&paras, k) {
+                changed = true;
+                self.top_id = None;
+                self.question_time = is_question_time(&title);
+                self.top_title = Some(title);
             } else if is_question_time(p)
                 && (p.contains("rufe") || p.contains("Tagesordnung") || p.contains("kommen") || p.chars().count() < 60)
             {
@@ -1522,7 +1834,9 @@ impl Assembler<'_> {
                         main: t.head.clone(),
                         key,
                         top_id: self.top_id.clone(),
-                        top_title: self.top_title.clone(),
+                        top_title: self.top_title.clone().or_else(|| {
+                            self.top_id.as_ref().and_then(|id| self.toc.get(id)).cloned()
+                        }),
                         segments: Vec::new(),
                         comments: Vec::new(),
                     };
@@ -1605,6 +1919,68 @@ fn page_ref_len(toks: &[&str], k: usize) -> usize {
     }
     // bare page number at the line end (`Anlage 3151`) — only after dot leaders
     0
+}
+
+/// Agenda titles listed in the table of contents (WP 11+ list `Tagesordnungspunkt 2:` followed by
+/// the title lines up to the first speaker entry / Drucksache line). Keyed by agenda id.
+pub fn toc_titles(lines: &[String]) -> std::collections::HashMap<String, String> {
+    let mut out = std::collections::HashMap::new();
+    let mut cur: Option<(String, Vec<String>, bool)> = None;
+    let mut finish = |cur: &mut Option<(String, Vec<String>, bool)>| {
+        if let Some((id, pieces, _)) = cur.take() {
+            let mut t = String::new();
+            for q in &pieces {
+                join_wrapped(&mut t, q);
+            }
+            let t = collapse_ws(&t);
+            let t = t.trim().trim_end_matches([',', ':', ';', '—', '–', '-']).trim();
+            if t.chars().count() >= 3 {
+                out.entry(id).or_insert_with(|| t.chars().take(TITLE_MAX).collect());
+            }
+        }
+    };
+    for l in lines {
+        if l.is_empty() || l == PAGE_BREAK || is_running_header(l) {
+            continue;
+        }
+        let toks: Vec<&str> = l.split_whitespace().collect();
+        // A new item header (possibly glued behind the previous entry's page reference).
+        if let Some((id, end)) = top_call(l) {
+            let rest = l[end..].trim_start();
+            let rest = rest.strip_prefix(|c: char| c.is_ascii_lowercase()).map_or(rest, |r| r.trim_start());
+            if let Some(rest) = rest.strip_prefix(':') {
+                finish(&mut cur);
+                let mut pieces = Vec::new();
+                let mut closed = false;
+                let rest = strip_enumerator(rest.trim());
+                if !rest.is_empty() {
+                    let (head, cut) = cut_title(rest);
+                    if !head.is_empty() {
+                        pieces.push(head.to_string());
+                    }
+                    closed = cut;
+                }
+                cur = Some((id, pieces, closed));
+                continue;
+            }
+        }
+        let Some((_, pieces, closed)) = cur.as_mut() else { continue };
+        if *closed {
+            continue;
+        }
+        let has_page = (0..toks.len()).any(|k| page_ref_len(&toks, k) > 0);
+        if has_page || pieces.len() >= 6 {
+            *closed = true;
+            continue;
+        }
+        let (head, cut) = cut_title(strip_enumerator(l));
+        if !head.is_empty() {
+            pieces.push(head.to_string());
+        }
+        *closed = cut;
+    }
+    finish(&mut cur);
+    out
 }
 
 /// MP entries (`Name [(Ort)] (PARTEI)` or `Name [(Ort)] PARTEI`, followed by a page reference)
@@ -1719,7 +2095,7 @@ pub fn parse_text_protocol_stats(
             (_, None, Some(n)) => n,
             _ => bail!("{nr}: cannot determine session number"),
         };
-        stats.toc.push((session, toc_mps(&lines[front])));
+        stats.toc.push((session, toc_mps(&lines[front.clone()])));
         let seq = seqs.entry(session).or_default();
         let layout = layout_for(wp);
         let debate = strip_page_noise(&lines[sp.start..sp.end], layout);
@@ -1731,6 +2107,7 @@ pub fn parse_text_protocol_stats(
             in_anlage: false,
             top_id: None,
             top_title: None,
+            toc: toc_titles(&lines[front.clone()]),
             question_time: false,
             out: Vec::new(),
         };
@@ -1749,6 +2126,7 @@ pub fn parse_text_protocol_stats(
                     in_anlage: true,
                     top_id,
                     top_title,
+                    toc: Default::default(),
                     question_time: true, // every head is its own speech
                     out: Vec::new(),
                 };
@@ -2180,6 +2558,132 @@ Volker Kauder (CDU/CSU):\nRede.\n\n(Schluss: 14.00 Uhr)\n";
         assert!(admits_question("Gestatten Sie eine Zwischenfrage?") && admits_question("Herr Beck.") && admits_question(""));
         assert!(!admits_question("Nächster Redner ist der Kollege Brandt."));
         assert!(chair_separates("Zu einer Kurzintervention Frau Hänsel.") && !chair_separates("Bitte."));
+    }
+
+    /// Title of the first call in `paras`.
+    fn title_of(paras: &[&str]) -> Option<String> {
+        let owned: Vec<String> = paras.iter().map(|s| s.to_string()).collect();
+        let refs: Vec<&String> = owned.iter().collect();
+        let (k, (_, end)) = refs.iter().enumerate().find_map(|(k, p)| top_call(p).map(|c| (k, c)))?;
+        agenda_title(&refs, k, end)
+    }
+
+    #[test]
+    fn agenda_titles() {
+        // 1. title on the call line
+        assert_eq!(
+            title_of(&["Ich rufe den Tagesordnungspunkt 15 auf: Beratung des Antrags der Fraktion der SPD zur Rente", "Das Wort hat Herr Müller."]).as_deref(),
+            Some("Beratung des Antrags der Fraktion der SPD zur Rente")
+        );
+        assert_eq!(
+            title_of(&["Ich rufe Punkt 1 der Tagesordnung auf: Fragestunde", "— Drucksache V/2636 —", "Wir beginnen mit den Fragen."]).as_deref(),
+            Some("Fragestunde")
+        );
+        assert_eq!(
+            title_of(&["Wir kommen zu Tagesordnungspunkt 24 auf: Beratung des Antrags der FDP Mehr Netto – Drucksache 14/4468 – Überweisungsvorschlag: Haushaltsausschuss"]).as_deref(),
+            Some("Beratung des Antrags der FDP Mehr Netto")
+        );
+        // 2. multi-paragraph title up to the Drucksache line
+        assert_eq!(
+            title_of(&[
+                "Ich rufe Punkt 3 der Tagesordnung auf:",
+                "Zweite und dritte Beratung des von der Bundesregierung eingebrachten",
+                "Entwurfs eines Gesetzes zu dem Abkommen vom 3. Mai",
+                "— Drucksache V/4149 —",
+                "Schriftlicher Bericht des Auswärtigen Ausschusses",
+            ])
+            .as_deref(),
+            Some("Zweite und dritte Beratung des von der Bundesregierung eingebrachten Entwurfs eines Gesetzes zu dem Abkommen vom 3. Mai")
+        );
+        // title paragraph followed by chair speech
+        assert_eq!(
+            title_of(&["Ich rufe Punkt 2 auf:", "Beratung des Berichts der Bundesregierung", "Das Wort hat der Herr Bundeskanzler."]).as_deref(),
+            Some("Beratung des Berichts der Bundesregierung")
+        );
+        // 3. continued session
+        assert_eq!(
+            title_of(&["Wir setzen die unterbrochene Sitzung fort mit Punkt 1 der Tagesordnung:", "Fragestunde", "— Drucksache 8/2969 —"]).as_deref(),
+            Some("Fragestunde")
+        );
+        assert_eq!(
+            title_of(&["Meine Damen und Herren, wir kommen dann zu Punkt 1 der Tagesordnung, zur", "Fragestunde", "— Drucksachen V/251 —."]).as_deref(),
+            Some("Fragestunde")
+        );
+        // 4. combined calls: title of the first item
+        assert_eq!(
+            title_of(&[
+                "Ich rufe Tagesordnungspunkt 3 und Zusatzpunkt 4 der Tagesordnung auf:",
+                "3. a) Abgabe einer Erklärung der Bundesregierung",
+                "Vertrag über die Zukunft",
+                "— Drucksache 12/100 —",
+            ])
+            .as_deref(),
+            Some("Abgabe einer Erklärung der Bundesregierung Vertrag über die Zukunft")
+        );
+        // bare item announcements
+        assert_eq!(
+            title_of(&["Tagesordnungspunkt 26 g:", "Beratung der Beschlussempfehlung des Petitionsausschusses (2. Ausschuss)", "Sammelübersicht 384 zu Petitionen – Drucksache 17/8472 –"]).as_deref(),
+            Some("Beratung der Beschlussempfehlung des Petitionsausschusses (2. Ausschuss) Sammelübersicht 384 zu Petitionen")
+        );
+        // no title: references, votes, chair speech after the colon
+        assert_eq!(title_of(&["Ich rufe Punkt 25 der Tagesordnung auf."]), None);
+        assert_eq!(title_of(&["Wir kommen zur Abstimmung zu Tagesordnungspunkt 24: Abstimmung über die Beschlußempfehlung"]), None);
+        assert_eq!(title_of(&["Ich schließe die Aussprache über die Tagesordnungspunkte 2 und 3: Wir kommen zur Abstimmung."]), None);
+        assert_eq!(title_of(&["Tagesordnungspunkt 7 b: Wir kommen nunmehr zur Einzelberatung und Abstimmung über den Gesetzentwurf"]), None);
+        // dashless Drucksache marks, parenthesised references, ZP enumerators, footnote marks
+        assert_eq!(
+            title_of(&["Ich rufe den Tagesordnungspunkt 2 auf: Fragestunde  Drucksache 14/7116, 14/7137  Gemäß Nr. 10 der Richtlinien rufe ich zunächst die Frage auf"]).as_deref(),
+            Some("Fragestunde")
+        );
+        assert_eq!(
+            title_of(&["Ich rufe Punkt 2 der Tagesordnung auf:", "Beratung des Antrags betreffend Durchführung der Bestimmung des § 132 (Drucksache 57).", "Das Wort wird nicht gewünscht."]).as_deref(),
+            Some("Beratung des Antrags betreffend Durchführung der Bestimmung des § 132")
+        );
+        assert_eq!(
+            title_of(&["Ich rufe Punkt 8 der Tagesordnung auf:", "Zweite Beratung des Entwurfs eines Gesetzes über X (Nr. 3350 der Drucksachen);", "Mündlicher Bericht des Ausschusses (Nr. 3600 der Drucksachen)."]).as_deref(),
+            Some("Zweite Beratung des Entwurfs eines Gesetzes über X")
+        );
+        assert_eq!(
+            title_of(&["Ich rufe die Zusatzpunkte 1 und 2 der Tagesordnung auf: ZP1 Beratung des Antrags der SPD Mordauftrag – Drucksache 11/4057 – ZP2 Beratung des Antrags der Grünen"]).as_deref(),
+            Some("Beratung des Antrags der SPD Mordauftrag")
+        );
+        assert_eq!(
+            title_of(&["Ich rufe den Tagesordnungspunkt 13 auf:2)", "Zweite und dritte Beratung des Entwurfs eines Gesetzes über Gerichtsverfahren – Drucksache 17/3802 –"]).as_deref(),
+            Some("Zweite und dritte Beratung des Entwurfs eines Gesetzes über Gerichtsverfahren")
+        );
+        // the call is in the last sentence naming an item
+        assert_eq!(top_call("Damit ist Punkt 5 erledigt. Ich rufe Punkt 6 der Tagesordnung auf:").map(|c| c.0).as_deref(), Some("Tagesordnungspunkt 6"));
+        assert_eq!(top_call("Ich rufe die Punkte 3 und 4 auf:").map(|c| c.0).as_deref(), Some("Tagesordnungspunkt 3"));
+    }
+
+    #[test]
+    fn numberless_calls() {
+        let ps = |v: &[&str]| -> Vec<String> { v.iter().map(|s| s.to_string()).collect() };
+        let p = ps(&["Ich rufe also auf:", "Beratung des Schriftlichen Berichts des Ausschusses über die Verordnung", "— Drucksachen V/270 —", "Wünscht einer der Berichterstatter das Wort?"]);
+        let refs: Vec<&String> = p.iter().collect();
+        assert_eq!(numberless_title(&refs, 0).as_deref(), Some("Beratung des Schriftlichen Berichts des Ausschusses über die Verordnung"));
+        let p = ps(&["Ich komme zur", "Fragestunde", "— Drucksachen V/301 —"]);
+        let refs: Vec<&String> = p.iter().collect();
+        assert_eq!(numberless_title(&refs, 0).as_deref(), Some("Fragestunde"));
+        // a question call is not an agenda item
+        let p = ps(&["Ich rufe die Frage IV/13 des Abgeordneten Bartsch auf:", "Trifft es zu, daß die Bundesregierung beschlossen hat?"]);
+        let refs: Vec<&String> = p.iter().collect();
+        assert_eq!(numberless_title(&refs, 0), None);
+    }
+
+    #[test]
+    fn toc_agenda_titles() {
+        let l = ls("Zusatztagesordnungspunkt 2:\nAussprache über den Mord an zwei Polizisten\nDr. Wallmann, Ministerpräsident 2364 B\n\
+Tagesordnungspunkt 2:\nZweite und dritte Beratung des Entwurfs eines Gesetzes (Drucksachen 11/496, 11/1049)\nGanz (CDU/CSU) 2378 A\n\
+II Deutscher Bundestag — 11. Wahlperiode — 36. Sitzung. Bonn, den 5. November 1987\n\
+Tagesordnungspunkt 3: Fragestunde\n— Drucksache 12/1141 vom 13. September 1991 —\nFrage 1 des Abg. X\n\
+Tagesordnungspunkt 4:\nBeratung des Antrags der\nFraktion der SPD zur Rente\nSchmidt (SPD) . . 2400 A Tagesordnungspunkt 5:\nBericht der Bundesregierung\nMüller SPD 2401 A");
+        let t = toc_titles(&l);
+        assert_eq!(t["Zusatztagesordnungspunkt 2"], "Aussprache über den Mord an zwei Polizisten");
+        assert_eq!(t["Tagesordnungspunkt 2"], "Zweite und dritte Beratung des Entwurfs eines Gesetzes");
+        assert_eq!(t["Tagesordnungspunkt 3"], "Fragestunde");
+        assert_eq!(t["Tagesordnungspunkt 4"], "Beratung des Antrags der Fraktion der SPD zur Rente");
+        assert_eq!(t["Tagesordnungspunkt 5"], "Bericht der Bundesregierung");
     }
 
     #[test]
