@@ -64,6 +64,17 @@ So the high-MTLD profile belongs to the **outsider/fundamental-opposition role a
 not to one party or ideology. No break between text-era WP 17 and XML-era WP 18 values, consistent
 with the text-vs-XML validation (word ratio 1.000).
 
+## Back to 1949 (added after WP 1–13 were parsed, spelling/OCR-normalised)
+
+MPs only, speaker-level MTLD means. The outsider pattern holds **since reunification**:
+WP 12 (1990–94) PDS/Linke Liste 127.2 and Bündnis 90/Die Grünen (east German Gruppe) 125.1 vs
+110.6–111.4 for all others; WP 13 PDS 121.0 vs 110–114; WP 11 (PDS only from Oct 1990) the east
+German Bündnis 90/Grüne led with 115.7. **It does not hold for the early Federal Republic**: in WP 1
+(1949–53) the KPD had the *lowest* MTLD (93.3; Union 99.8, SPD 100.5, DRP 106.8). Overall MTLD
+rose from ≈ 97–103 (WP 1–5) to ≈ 105–111 (WP 8 onward) for all parties alike — partly language
+change, partly the protocols' editing and the scan/OCR quality of old volumes, so compare parties
+*within* a Wahlperiode, not absolute values across eras.
+
 ## Implications for the website and for interpretation
 
 **Implemented 2026-11-29:** MTLD is labelled "Abwechslung im Wortgebrauch" on the site, the

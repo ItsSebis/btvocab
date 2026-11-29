@@ -165,7 +165,7 @@ enum Command {
         #[arg(long, default_value = "build/site")]
         out: PathBuf,
         /// Wahlperioden: list and/or ranges.
-        #[arg(long, default_value = "14-21")]
+        #[arg(long, default_value = "1-21")]
         wahlperiode: String,
         /// Bootstrap resamples for confidence intervals.
         #[arg(long, default_value_t = 1000)]

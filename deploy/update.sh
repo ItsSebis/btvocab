@@ -6,8 +6,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 IMAGE=${BTVOCAB_IMAGE:-ghcr.io/itssebis/btvocab-site}
 WPS=${BTVOCAB_WPS:-18-21}          # structured XML (fetch/parse)
-TEXT_WPS=${BTVOCAB_TEXT_WPS:-14-17} # text archives (static, parsed once; incremental)
-SITE_WPS=${BTVOCAB_SITE_WPS:-14-21}
+TEXT_WPS=${BTVOCAB_TEXT_WPS:-1-17} # text archives (static, parsed once; incremental)
+SITE_WPS=${BTVOCAB_SITE_WPS:-1-21}
 log() { echo "[$(date -Is)] $*"; }
 
 log "build binary"

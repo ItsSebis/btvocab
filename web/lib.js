@@ -55,7 +55,10 @@ export function fmtStamp(iso) {
 // Display label + colour token per data key (colours live in style.css, light/dark).
 const KNOWN = {
   'CDU/CSU': ['Union', 'union'], SPD: ['SPD', 'spd'], AfD: ['AfD', 'afd'], FDP: ['FDP', 'fdp'],
-  'BÜNDNIS 90/DIE GRÜNEN': ['Grüne', 'gruene'], 'DIE LINKE': ['Linke', 'linke'], PDS: ['PDS', 'linke'], BSW: ['BSW', 'bsw'],
+  'BÜNDNIS 90/DIE GRÜNEN': ['Grüne', 'gruene'], 'DIE LINKE': ['Linke', 'linke'], PDS: ['PDS', 'linke'], 'PDS/Linke Liste': ['PDS/LL', 'linke'], BSW: ['BSW', 'bsw'],
+  GRÜNE: ['Grüne', 'gruene'], 'BÜNDNIS 90/GRÜNE': ['B90/Grüne (Ost)', 'gruene'],
+  // Small parties of the early Bundestag: neutral grey (too many for distinct colours), always labelled.
+  Z: ['Zentrum', 'other'], 'GB/BHE': ['GB/BHE', 'other'], 'BHE-DG': ['BHE', 'other'], 'DP/DPB': ['DP', 'other'],
   fraktionslos: ['fraktionslos', 'fl'],
 };
 let ORDER = [];

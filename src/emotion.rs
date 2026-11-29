@@ -19,7 +19,7 @@ use rusqlite::{Connection, params};
 use crate::text;
 
 /// Bump when the dictionary or matching changes; stale rows are recomputed.
-pub const EMOTION_VERSION: i64 = 2; // 2: courtesy formulas excluded (config/ed8_exclude.txt)
+pub const EMOTION_VERSION: i64 = 3; // 2: courtesy formulas excluded; 3: spelling/OCR normalisation
 
 /// Emotion keys in dictionary order (bit i of the mask = EMOTIONS[i]).
 pub const EMOTIONS: [&str; 8] =
@@ -72,7 +72,7 @@ pub struct Emotion {
 /// ed8 rates for one text. A term counts once per emotion it belongs to; the aggregates count a
 /// token once if it carries any negative (resp. positive) emotion.
 pub fn emotion(text_: &str) -> Emotion {
-    let ws: Vec<String> = text::words(text_).into_iter().map(str::to_lowercase).collect();
+    let ws: Vec<String> = text::normalized_words(text_).iter().map(|w| w.to_lowercase()).collect();
     let n = ws.len();
     let mut counts = [0usize; 8];
     let (mut neg, mut pos) = (0usize, 0usize);

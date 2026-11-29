@@ -45,7 +45,38 @@ const PARTY_PATTERNS: &[(&str, &str)] = &[
     ("fdp", "FDP"),
     ("afd", "AfD"),
     ("bsw", "BSW"),
+    // Earlier Wahlperioden (text archives). Interactions map these to the WP's own labels.
+    ("cdu", "CDU/CSU"),
+    ("csu", "CDU/CSU"),
+    ("cdu/csu-fraktion", "CDU/CSU"),
+    ("pds", "PDS"),
+    ("pds/linke liste", "PDS/Linke Liste"),
+    ("bündnis 90/grüne", "BÜNDNIS 90/GRÜNE"),
+    ("grüne", "BÜNDNIS 90/DIE GRÜNEN"),
+    ("dp", "DP"),
+    ("deutschen partei", "DP"),
+    ("bp", "BP"),
+    ("bayernpartei", "BP"),
+    ("zentrum", "Z"),
+    ("zentrums", "Z"),
+    ("kpd", "KPD"),
+    ("fu", "FU"),
+    ("wav", "WAV"),
+    ("drp", "DRP"),
+    ("bhe", "GB/BHE"),
+    ("gb/bhe", "GB/BHE"),
+    ("fvp", "FVP"),
+    ("ssw", "SSW"),
+    // Governing parties as a whole; expanded by date in interactions.rs.
+    ("regierungsparteien", COALITION),
+    ("koalitionsparteien", COALITION),
+    ("koalitionsfraktionen", COALITION),
+    ("regierungsfraktionen", COALITION),
+    ("regierungskoalition", COALITION),
 ];
+
+/// Pseudo-party for "die Regierungsparteien / Koalitionsfraktionen".
+pub const COALITION: &str = "@coalition";
 
 const STRIP_WORDS: &[&str] = &[
     "der", "des", "dem", "den", "bei", "beim", "von", "vom", "gruppe", "fraktion", "im", "und",
@@ -519,6 +550,10 @@ mod tests {
             ("beim BSW", "BSW"),
             ("der Gruppe BSW", "BSW"),
             ("[fraktionslos]", "fraktionslos"),
+            ("der CDU", "CDU/CSU"),
+            ("beim Zentrum", "Z"),
+            ("der KPD", "KPD"),
+            ("der DP", "DP"),
         ] {
             assert_eq!(canonical_party(s), Some(c), "{s}");
         }

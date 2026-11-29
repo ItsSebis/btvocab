@@ -175,6 +175,10 @@ function trendSeries(gs, met) {
   }
   return sortParties([...by.keys()]).map((p) => ({ party: p, pts: by.get(p) }));
 }
+// Trend lines only for parties present in at least 3 Wahlperioden (others clutter the chart;
+// they stay in the per-WP panels and the table).
+const LONG_RUN = 3;
+const longRun = (series) => series.filter((se) => se.pts.size >= LONG_RUN);
 function drawTrend(box, wps, series, met) {
   const d = met.decimals;
   const at = (i) => series.map((se) => se.pts.get(wps[i])).filter(Boolean).sort((a, b) => b.est - a.est);
@@ -222,7 +226,7 @@ async function pageOverview(v) {
   const mk = metricBy('mtld'), read = metrics().find((m) => m.key === 'flesch_amstad');
   const dotBox = h('div', { class: 'chart' }), trendBox = h('div', { class: 'chart' });
   const shown = gsAll.filter((g) => !unsure(g));
-  const series = trendSeries(shown, mk);
+  const series = longRun(trendSeries(shown, mk));
   put(v, 
     h('h1', { text: 'Wie sprechen die Fraktionen im Bundestag?' }),
     h('p', { class: 'lede', text: 'Diese Seite wertet die Plenarprotokolle des Deutschen Bundestags sprachlich aus: wie abwechslungsreich der Wortschatz der Reden ist, wie leicht sie zu lesen sind, welche Wörter für eine Fraktion typisch sind und wer bei wem Beifall spendet oder dazwischenruft. Alle Werte beschreiben Texte – nicht die Intelligenz von Personen oder die Qualität von Politik.' }),
@@ -266,7 +270,7 @@ function explainer(active) {
   const link = (k, t) => k === active ? h('b', { text: t }) : h('a', { href: `#/metriken?m=${k}`, text: t });
   return h('details', { class: 'box explainer', open: active === 'mtld' },
     h('summary', {}, h('b', { text: 'Warum liegen AfD und Linke bei der Abwechslung vorn?' })),
-    h('p', { text: 'Die Abwechslung im Wortgebrauch (MTLD) misst, wie selten sich Wörter wiederholen – nicht, wie gut oder gebildet eine Rede ist. Seit 1998 lag in jeder Wahlperiode die Fraktion am Rand des Parlaments vorn, die nie im Bund regiert hat: zuerst PDS bzw. Die Linke, seit 2017 auch die AfD. Der Abstand bleibt bestehen, wenn man nur Reden gleicher Länge oder nur Reden zum selben Tagesordnungspunkt vergleicht. Er entsteht durch einen Redestil, der sich an diesen Kennzahlen zeigt:' }),
+    h('p', { text: 'Die Abwechslung im Wortgebrauch (MTLD) misst, wie selten sich Wörter wiederholen – nicht, wie gut oder gebildet eine Rede ist. Seit der Wiedervereinigung lag in jeder Wahlperiode eine Fraktion oder Gruppe am Rand des Parlaments vorn, die nie im Bund regiert hat: zuerst PDS bzw. Die Linke (1990–94 auch Bündnis 90/Grüne aus Ostdeutschland), seit 2017 auch die AfD. Für die frühe Bundesrepublik gilt das nicht – die KPD hatte 1949–53 den niedrigsten Wert. Der Abstand bleibt bestehen, wenn man nur Reden gleicher Länge oder nur Reden zum selben Tagesordnungspunkt vergleicht. Er entsteht durch einen Redestil, der sich an diesen Kennzahlen zeigt:' }),
     h('ul', {},
       h('li', {}, link('wir_rate', 'Weniger „wir“'), ': Regierungsfraktionen erklären eigenes Handeln („Wir haben … unsere Koalition …“) und wiederholen dabei dieselben Pronomen und Hilfsverben. Wer opponiert, spricht über andere.'),
       h('li', {}, link('sie_rate', 'Mehr „Sie“'), ': Oppositionsreden sprechen die Regierung direkt an – sichtbar auch bei Union und Grünen, sobald sie in der Opposition sind.'),
@@ -312,7 +316,7 @@ async function pageMetrics(v, params) {
     const gs = SUM.populations[st.pop].filter((g) => sel.includes(g.wp) && g.m[met.key] && (st.small || !unsure(g)));
     const dom = domainOf(gs, met.key);
     const panels = sel.slice().reverse().map((wp) => ({ wp, box: h('div', { class: 'chart' }), gs: gs.filter((g) => g.wp === wp) })).filter((p) => p.gs.length);
-    const series = trendSeries(gs, met);
+    const allSeries = trendSeries(gs, met), series = st.small ? allSeries : longRun(allSeries);
     const trendBox = h('div', { class: 'chart' });
     const anySmall = gs.some(unsure);
     put(content, 
@@ -325,7 +329,7 @@ async function pageMetrics(v, params) {
         h('h3', {}, `${p.wp}. Wahlperiode`, h('small', { text: years(p.wp) })), p.box))),
       anySmall ? h('p', { class: 'note', text: `Hohle Punkte: weniger als ${MIN_SPK} Redende oder Fraktionslose (keine politische Gruppe) – sehr unsicher, nicht vergleichbar.` }) : null,
       h('h2', { text: 'Verlauf' }),
-      h('p', { class: 'sub', text: 'Eine Linie je Fraktion, helle Fläche = 95-%-Konfidenzintervall. Lücken: Fraktion in dieser Wahlperiode nicht vertreten.' }),
+      h('p', { class: 'sub', text: `Eine Linie je Fraktion, helle Fläche = 95-%-Konfidenzintervall. Lücken: Fraktion in dieser Wahlperiode nicht vertreten.${allSeries.length > series.length ? ` Fraktionen, die in weniger als ${LONG_RUN} der gewählten Wahlperioden vertreten waren, sind nur oben und in der Tabelle zu sehen.` : ''}` }),
       legend(series.map((se) => se.party)),
       trendBox,
       h('details', { class: 'tbl' }, h('summary', { text: 'Tabelle mit allen Werten' }),

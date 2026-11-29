@@ -385,6 +385,11 @@ pub fn infer_parties(conn: &Connection) -> Result<()> {
         UPDATE speech SET party = 'CDU/CSU', fraktion = 'CDU/CSU' WHERE fraktion IN ('CDU', 'CSU');
         CREATE TEMP TABLE IF NOT EXISTS name_override (name TEXT, wp_from INT, wp_to INT, party TEXT);
         UPDATE speech SET party = 'CDU/CSU' WHERE party IN ('CDU', 'CSU');
+        -- WP 12: the Gruppe was called 'Bündnis 90/Die Grünen'; heads use both spellings.
+        -- (WP 11 'BÜNDNIS 90/GRÜNE' = the east German Volkskammer delegates, kept separate.)
+        UPDATE speech SET party = 'BÜNDNIS 90/DIE GRÜNEN'
+         WHERE wahlperiode = 12 AND party = 'BÜNDNIS 90/GRÜNE';
+        UPDATE speech SET party = 'PDS/Linke Liste' WHERE wahlperiode = 12 AND party = 'PDS';
         "#,
     )?;
     apply_name_overrides(conn)?;

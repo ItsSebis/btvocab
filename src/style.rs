@@ -49,7 +49,7 @@ fn is_formal_address(w: &str) -> bool {
 
 /// Per-speech style rates. `None` for texts without words.
 pub fn style(text_: &str) -> Style {
-    let ws = text::words(text_);
+    let ws = text::normalized_words(text_);
     let n = ws.len();
     if n == 0 {
         return Style::default();
@@ -129,7 +129,7 @@ pub fn compute_rare(conn: &mut Connection, metrics_version: i64) -> Result<usize
             .collect::<rusqlite::Result<_>>()?;
         let lowered: Vec<Vec<String>> = rows
             .par_iter()
-            .map(|(_, t, _)| text::words(t).into_iter().map(str::to_lowercase).collect())
+            .map(|(_, t, _)| text::normalized_words(t).iter().map(|w| w.to_lowercase()).collect())
             .collect();
         let freq: HashMap<&str, u32> = rows
             .iter()

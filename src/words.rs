@@ -10,7 +10,7 @@ use rusqlite::{Connection, params_from_iter};
 
 use crate::analyze::{SummaryOptions, population_where};
 use crate::stats::{WordScore, log_odds, top_words};
-use crate::text::words;
+use crate::text::normalized_words;
 
 pub struct WordsOptions {
     pub top_n: usize,
@@ -33,7 +33,7 @@ fn count_texts(texts: &[String]) -> Counts {
     texts
         .par_iter()
         .fold(Counts::new, |mut acc, t| {
-            for w in words(t) {
+            for w in normalized_words(t) {
                 *acc.entry(w.to_lowercase()).or_default() += 1;
             }
             acc

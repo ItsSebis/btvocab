@@ -71,7 +71,9 @@ export function trendChart(box, { wps, series, aria, colTip, colAria }) {
       s('line', { class: 'grid-line', x1: m.l, x2: W - m.r + 6, y1: Y(t), y2: Y(t) }),
       s('text', { class: 'tick', x: m.l - 8, y: Y(t) + 4, 'text-anchor': 'end', text: fmt(t, N.dec) }));
   }
-  wps.forEach((wp, i) => svg.append(s('text', { class: 'tick', x: X(i), y: H - 8, 'text-anchor': 'middle', text: `${wp}. WP` })));
+  // Many WPs: drop the " WP" suffix and thin labels so they never collide.
+  const longLab = step >= 52, every = longLab ? 1 : Math.max(1, Math.ceil(26 / step));
+  wps.forEach((wp, i) => { if (i % every === 0) svg.append(s('text', { class: 'tick', x: X(i), y: H - 8, 'text-anchor': 'middle', text: longLab ? `${wp}. WP` : `${wp}.` })); });
   const cross = s('line', { class: 'crosshair', y1: m.t, y2: H - m.b, x1: 0, x2: 0, visibility: 'hidden' });
   svg.append(cross);
 

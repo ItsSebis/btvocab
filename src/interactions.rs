@@ -43,7 +43,7 @@ pub struct Interactions {
 
 pub fn compute(conn: &Connection, pop: &SummaryOptions) -> Result<Interactions> {
     let sql = format!(
-        "SELECT s.id, s.wahlperiode, s.party, c.text
+        "SELECT s.id, s.wahlperiode, s.party, c.text, s.date
          FROM speech s JOIN metrics m ON m.speech_id = s.id
          LEFT JOIN comment c ON c.speech_id = s.id
          WHERE {} ORDER BY s.id, c.seq",
@@ -72,7 +72,15 @@ pub fn compute(conn: &Connection, pop: &SummaryOptions) -> Result<Interactions> 
                 res.events_other += 1;
                 continue;
             };
-            for from in &ev.parties {
+            let date: String = r.get(4)?;
+            let from_parties: Vec<&str> = ev
+                .parties
+                .iter()
+                .flat_map(|p| {
+                    if *p == comments::COALITION { coalition_on(&date) } else { vec![era_label(p, wp)] }
+                })
+                .collect();
+            for from in from_parties {
                 let cell = res
                     .cells
                     .entry((wp, kind, from.to_string(), to.clone()))
@@ -86,6 +94,44 @@ pub fn compute(conn: &Connection, pop: &SummaryOptions) -> Result<Interactions> 
         }
     }
     Ok(res)
+}
+
+static COALITIONS: std::sync::LazyLock<Vec<(String, String, Vec<&'static str>)>> =
+    std::sync::LazyLock::new(|| {
+        include_str!("../config/coalitions.csv")
+            .lines()
+            .skip(1)
+            .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+            .map(|l| {
+                let mut f = l.splitn(3, ',');
+                let from = f.next().unwrap_or_default().to_string();
+                let to = f.next().unwrap_or_default().to_string();
+                let parties = f.next().unwrap_or_default().trim().split('|').collect();
+                (from, to, parties)
+            })
+            .collect()
+    });
+
+/// Governing parties on an ISO date (config/coalitions.csv).
+fn coalition_on(date: &str) -> Vec<&'static str> {
+    COALITIONS
+        .iter()
+        .find(|(f, t, _)| f.as_str() <= date && date <= t.as_str())
+        .map(|(_, _, p)| p.clone())
+        .unwrap_or_default()
+}
+
+/// Comments name parties by their current canonical label; speeches carry the label of their
+/// Wahlperiode. Map the former to the latter for the party families that were renamed.
+fn era_label(party: &str, wp: u16) -> &str {
+    match (party, wp) {
+        ("BÜNDNIS 90/DIE GRÜNEN", 10 | 11) => "GRÜNE",
+        ("BÜNDNIS 90/GRÜNE", 12..) => "BÜNDNIS 90/DIE GRÜNEN",
+        ("DIE LINKE" | "PDS", 12) => "PDS/Linke Liste",
+        ("DIE LINKE" | "PDS/Linke Liste", 11 | 13..=15) => "PDS",
+        ("PDS" | "PDS/Linke Liste", 16..) => "DIE LINKE",
+        _ => party,
+    }
 }
 
 pub fn write_csv(path: &Path, it: &Interactions) -> Result<()> {
@@ -157,5 +203,18 @@ pub fn print_matrix(it: &Interactions, kind: &str, min_speeches: u64) {
             }
             let _ = writeln!(out);
         }
+    }
+}
+
+#[cfg(test)]
+mod coalition_tests {
+    use super::*;
+
+    #[test]
+    fn coalitions_by_date() {
+        assert_eq!(coalition_on("1950-01-01"), vec!["CDU/CSU", "FDP", "DP"]);
+        assert_eq!(coalition_on("1975-05-05"), vec!["SPD", "FDP"]);
+        assert_eq!(coalition_on("2026-11-26"), vec!["CDU/CSU", "SPD"]);
+        assert!(coalition_on("1949-01-01").is_empty());
     }
 }

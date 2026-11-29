@@ -160,7 +160,7 @@ pub struct SpeechMetrics {
 
 /// All metrics for one speech; lexical diversity on stems, readability on raw text.
 pub fn speech_metrics(text: &str, stemmer: &Stemmer) -> SpeechMetrics {
-    let tokens: Vec<String> = text::words(text).into_iter().map(|w| stemmer.stem(w)).collect();
+    let tokens: Vec<String> = text::normalized_words(text).iter().map(|w| stemmer.stem(w)).collect();
     let n_types = tokens.iter().map(String::as_str).collect::<HashSet<_>>().len();
     SpeechMetrics {
         n_tokens: tokens.len(),

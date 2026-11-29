@@ -15,7 +15,7 @@ use crate::style;
 use crate::text::Stemmer;
 
 /// Bump when any metric algorithm changes; rows with an older version get recomputed.
-pub const METRICS_VERSION: i64 = 3; // 2: gendered forms as one token; 3: style metrics
+pub const METRICS_VERSION: i64 = 4; // 2: gendered forms as one token; 3: style metrics; 4: spelling/OCR normalisation
 
 const BATCH: usize = 2_000;
 
