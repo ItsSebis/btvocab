@@ -5,6 +5,7 @@
 mod analyze;
 mod comments;
 mod db;
+mod interactions;
 mod metrics;
 mod stats;
 mod text;
@@ -92,6 +93,21 @@ enum Command {
         #[arg(long, default_value_t = 50)]
         min_tokens: u32,
     },
+    /// Applause / heckle / laughter matrix between parties from interjection comments.
+    Interactions {
+        /// Wahlperioden (comma-separated). Empty = all.
+        #[arg(long, value_delimiter = ',', default_value = "20,21")]
+        wahlperiode: Vec<u16>,
+        /// Output CSV path. Default: <data-dir>/interactions.csv.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Kinds to print as matrices (applause, heckle, laughter, amusement, objection, agreement).
+        #[arg(long, value_delimiter = ',', default_value = "applause,heckle")]
+        show: Vec<String>,
+        /// Hide parties with fewer speeches in the printed matrices.
+        #[arg(long, default_value_t = 100)]
+        min_speeches: u64,
+    },
     /// Generate a static single-file HTML report.
     Report {
         /// Output HTML path. Default: <data-dir>/report.html.
@@ -166,6 +182,36 @@ fn main() -> Result<()> {
             words::write_csv(&out, &res, &wo)?;
             words::print(&res, &wo, show, 20_000);
             eprintln!("\nwritten to {}", out.display());
+            Ok(())
+        }
+        Command::Interactions {
+            wahlperiode,
+            out,
+            show,
+            min_speeches,
+        } => {
+            let mut conn = db::open(&db::db_path(&cli.data_dir))?;
+            analyze::compute(&mut conn)?;
+            let pop = analyze::SummaryOptions {
+                wahlperioden: wahlperiode,
+                min_tokens: 0,
+                exclude_government: false,
+                min_speakers: 0,
+                bootstrap_iters: 0,
+            };
+            let it = interactions::compute(&conn, &pop)?;
+            let out = out.unwrap_or_else(|| cli.data_dir.join("interactions.csv"));
+            interactions::write_csv(&out, &it)?;
+            for kind in &show {
+                interactions::print_matrix(&it, kind, min_speeches);
+            }
+            eprintln!(
+                "\n{} events parsed, {} unclassified ({:.1}%); written to {}",
+                it.events_total,
+                it.events_other,
+                it.events_other as f64 * 100.0 / it.events_total.max(1) as f64,
+                out.display()
+            );
             Ok(())
         }
         Command::Report { .. } => not_implemented("report"),

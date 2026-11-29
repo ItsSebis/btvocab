@@ -26,13 +26,14 @@ Plan: see PLAN.md. Data notes: docs/zenodo-cpp-bt.md.
 - [x] **Milestone 2**: `btvocab words` — Fightin' Words log-odds per party vs other parties of same WP, lowercased word forms, prior = WP-pooled counts (alpha0 10k) → `data/distinctive_words.csv` (~1.3 s). CIs (milestone 2b) done via speaker bootstrap in `analyze`.
 - [x] Tokenizer keeps gendered forms as one token ("Bürger/-innen" — protocols' rendering of spoken gendering); METRICS_VERSION=2
 
+- [x] **Milestone 4**: `comments.rs` parser (sonnet, merged; 0.4% of 67k WP21 events unclassified) + `btvocab interactions` → party×party matrices (applause/heckle/… per 100 speeches of receiving party) → `data/interactions.csv`. Sanity: coalition partners applaud each other (WP21 CDU/CSU↔SPD ~275/100 speeches).
+
 ## In progress
-- [ ] `src/comments.rs` interjection parser: delegated to sonnet in worktree (branch `worktree-agent-*`; if session died: check `git branch --list 'worktree-agent-*'`, merge if tests pass, else redo; spec = Kind enum + Event{kind,parties,partial,whole_house,speaker,text}, canonical party labels)
+- [ ] README update (haiku subagent in worktree; if lost: redo from PROGRESS + data/*.csv)
 
 ## Next
 - [ ] `analyze`: compute per-speech metrics into `metrics` table + `metrics.csv`; party summary table (per-speech mean/median + per-speaker aggregation), WP 20–21 default, min-token filter
 - [ ] README: usage + methodology + first results
-- [ ] Milestone 4: comments/applause matrix (parse `comment` table: Beifall/Zuruf/Lachen by party, declined party names)
 
 ## Decisions
 - Party comparison population (default): role_kind IS NULL or 'regierung' (exclude bundesrat/chair/other), chair_suspect = 0, text tokens >= 50. Government speeches reported also separately (is_government = role_kind='regierung').
