@@ -1,0 +1,198 @@
+//! `export`: write the website's data files (JSON + CSV downloads) into `<out>/data/`.
+//! Contract consumed by `web/app.js` — see docs/website.md.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use anyhow::{Context, Result};
+use rusqlite::Connection;
+use serde_json::{Value, json};
+
+use crate::analyze::{self, GroupSummary, SUMMARY_METRICS, SummaryOptions};
+use crate::interactions;
+use crate::stats::top_words;
+use crate::words::{self, WordsOptions};
+
+/// Display order of parties (left→right-ish seating is a political statement; we use a
+/// neutral fixed order: largest historical Fraktionen first, small groups last).
+pub const PARTY_ORDER: &[&str] = &[
+    "CDU/CSU",
+    "SPD",
+    "AfD",
+    "FDP",
+    "BÜNDNIS 90/DIE GRÜNEN",
+    "DIE LINKE",
+    "BSW",
+    "fraktionslos",
+];
+
+fn metric_info() -> Value {
+    let desc: BTreeMap<&str, (&str, &str)> = BTreeMap::from([
+        ("mtld", ("Lexical diversity (MTLD)", "Average length of word sequences that keep a type-token ratio above 0.72, on word stems. Higher = more varied vocabulary. Robust to speech length.")),
+        ("hdd", ("Lexical diversity (HD-D)", "Expected share of distinct word stems in a random 42-word sample. Higher = more varied.")),
+        ("flesch_amstad", ("Readability (Flesch-Amstad)", "German adaptation of the Flesch reading ease: 180 − words/sentence − 58.5 × syllables/word. Higher = easier to read.")),
+        ("wstf1", ("Wiener Sachtextformel", "School grade level of the text (1st Vienna formula). Higher = harder.")),
+        ("avg_sentence_len", ("Words per sentence", "Mean sentence length in words.")),
+        ("pct_long_words", ("Long words (%)", "Share of words with more than six letters — German compounds push this up.")),
+    ]);
+    Value::Array(
+        SUMMARY_METRICS
+            .iter()
+            .map(|(k, short, dec)| {
+                let (label, d) = desc.get(k).copied().unwrap_or((short, ""));
+                json!({"key": k, "short": short, "label": label, "decimals": dec, "description": d})
+            })
+            .collect(),
+    )
+}
+
+fn group_json(g: &GroupSummary) -> Value {
+    let mut m = serde_json::Map::new();
+    for ((k, _, _), ci) in SUMMARY_METRICS.iter().zip(&g.metrics) {
+        if let Some(c) = ci {
+            m.insert(
+                k.to_string(),
+                json!({"est": c.estimate, "lo": c.lo, "hi": c.hi, "n": c.n_speakers}),
+            );
+        }
+    }
+    json!({
+        "wp": g.wp, "party": g.party, "speeches": g.speeches, "speakers": g.speakers,
+        "tokens": g.tokens, "median_tokens": g.median_tokens, "gov_share": g.gov_share,
+        "m": m,
+    })
+}
+
+fn write_json(path: &Path, v: &Value) -> Result<()> {
+    std::fs::write(path, serde_json::to_vec(v)?).with_context(|| format!("writing {}", path.display()))
+}
+
+pub struct ExportOptions {
+    pub wahlperioden: Vec<u16>,
+    pub bootstrap_iters: usize,
+}
+
+pub fn export(conn: &Connection, out: &Path, o: &ExportOptions) -> Result<()> {
+    let dir = out.join("data");
+    std::fs::create_dir_all(&dir)?;
+    let base = SummaryOptions {
+        wahlperioden: o.wahlperioden.clone(),
+        min_tokens: 50,
+        exclude_government: false,
+        min_speakers: 0,
+        bootstrap_iters: o.bootstrap_iters,
+    };
+
+    // meta.json — coverage per WP.
+    let mut cov = Vec::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT s.wahlperiode, COUNT(DISTINCT s.session), COUNT(*), MIN(s.date), MAX(s.date),
+                    GROUP_CONCAT(DISTINCT s.source)
+             FROM speech s
+             WHERE s.source = 'bt-xml' OR NOT EXISTS (
+                   SELECT 1 FROM speech x WHERE x.rede_id = s.rede_id AND x.source = 'bt-xml')
+             GROUP BY s.wahlperiode ORDER BY s.wahlperiode",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(json!({
+                "wp": r.get::<_, i64>(0)?, "sessions": r.get::<_, i64>(1)?, "speeches": r.get::<_, i64>(2)?,
+                "first_date": r.get::<_, String>(3)?, "last_date": r.get::<_, String>(4)?,
+                "sources": r.get::<_, String>(5)?,
+            }))
+        })?;
+        for r in rows {
+            let r = r?;
+            if o.wahlperioden.is_empty()
+                || o.wahlperioden.contains(&(r["wp"].as_i64().unwrap_or(0) as u16))
+            {
+                cov.push(r);
+            }
+        }
+    }
+    let comments: i64 = conn.query_row("SELECT COUNT(*) FROM comment", [], |r| r.get(0))?;
+    write_json(
+        &dir.join("meta.json"),
+        &json!({
+            "generated": crate::fetch::now_iso(),
+            "version": env!("CARGO_PKG_VERSION"),
+            "coverage": cov,
+            "comments": comments,
+            "party_order": PARTY_ORDER,
+            "population": {"min_tokens": base.min_tokens, "bootstrap_iters": base.bootstrap_iters, "ci_level": 0.95},
+            "sources": [
+                {"name": "Deutscher Bundestag — Plenarprotokolle (XML)", "url": "https://www.bundestag.de/services/opendata", "note": "Amtliche Werke (§ 5 UrhG)"},
+                {"name": "DIP — Dokumentations- und Informationssystem für Parlamentsmaterialien", "url": "https://dip.bundestag.de", "note": "Daten frei abrufbar unter dip.bundestag.de"},
+                {"name": "CPP-BT (Fobbe), Zenodo", "url": "https://doi.org/10.5281/zenodo.18177196", "note": "CC0; cross-check and fallback"}
+            ],
+        }),
+    )?;
+
+    // summary.json — both populations.
+    let all = analyze::summarize(conn, &base)?;
+    let mps = analyze::summarize(conn, &SummaryOptions { exclude_government: true, ..base.clone() })?;
+    write_json(
+        &dir.join("summary.json"),
+        &json!({
+            "metrics": metric_info(),
+            "populations": {
+                "all": all.iter().map(group_json).collect::<Vec<_>>(),
+                "mps": mps.iter().map(group_json).collect::<Vec<_>>(),
+            }
+        }),
+    )?;
+    analyze::write_summary_csv(&dir.join("summary.csv"), &all)?;
+    analyze::write_summary_csv(&dir.join("summary_mps.csv"), &mps)?;
+
+    // words.json — top distinctive words per WP × party.
+    let wo = WordsOptions { top_n: 40, min_count: 50, prior_scale: 10_000.0 };
+    let pw = words::distinctive(conn, &base, &wo)?;
+    let mut wmap: BTreeMap<String, serde_json::Map<String, Value>> = BTreeMap::new();
+    for r in &pw {
+        if r.tokens < 20_000 {
+            continue;
+        }
+        let (over, under) = top_words(&r.scores, wo.top_n, wo.min_count);
+        let enc = |v: Vec<&crate::stats::WordScore>| {
+            v.iter()
+                .map(|s| json!([s.word, (s.zeta * 100.0).round() / 100.0, s.count_group, s.count_rest]))
+                .collect::<Vec<_>>()
+        };
+        wmap.entry(r.wp.to_string()).or_default().insert(
+            r.party.clone(),
+            json!({"tokens": r.tokens, "over": enc(over), "under": enc(under)}),
+        );
+    }
+    write_json(
+        &dir.join("words.json"),
+        &json!({"fields": ["word", "zeta", "count_party", "count_rest"], "wps": wmap}),
+    )?;
+    words::write_csv(&dir.join("distinctive_words.csv"), &pw, &wo)?;
+
+    // interactions.json — per WP: parties, speeches, cells per kind.
+    let it = interactions::compute(conn, &SummaryOptions { min_tokens: 0, ..base.clone() })?;
+    let mut imap: BTreeMap<String, Value> = BTreeMap::new();
+    let wps: Vec<u16> = it.speeches.keys().map(|(w, _)| *w).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    for wp in wps {
+        let speeches: serde_json::Map<String, Value> = it
+            .speeches
+            .iter()
+            .filter(|((w, _), _)| *w == wp)
+            .map(|((_, p), n)| (p.clone(), json!(n)))
+            .collect();
+        let mut kinds: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
+        for ((w, k, from, to), c) in &it.cells {
+            if *w == wp {
+                kinds.entry(k).or_default().push(json!([from, to, c.whole, c.partial]));
+            }
+        }
+        imap.insert(wp.to_string(), json!({"speeches": speeches, "cells": kinds}));
+    }
+    write_json(
+        &dir.join("interactions.json"),
+        &json!({"fields": ["from", "to", "whole", "partial"], "wps": imap,
+                "unclassified_share": it.events_other as f64 / it.events_total.max(1) as f64}),
+    )?;
+    interactions::write_csv(&dir.join("interactions.csv"), &it)?;
+    Ok(())
+}

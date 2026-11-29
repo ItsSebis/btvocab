@@ -6,6 +6,7 @@ mod analyze;
 mod comments;
 mod db;
 mod dip;
+mod export;
 mod fetch;
 mod interactions;
 mod metrics;
@@ -118,6 +119,18 @@ enum Command {
         /// Hide parties with fewer speeches in the printed matrices.
         #[arg(long, default_value_t = 100)]
         min_speeches: u64,
+    },
+    /// Export website data (JSON + CSV downloads) into <out>/data for the web frontend.
+    Export {
+        /// Output directory (the site root; data goes to <out>/data).
+        #[arg(long, default_value = "build/site")]
+        out: PathBuf,
+        /// Wahlperioden: list and/or ranges.
+        #[arg(long, default_value = "18-21")]
+        wahlperiode: String,
+        /// Bootstrap resamples for confidence intervals.
+        #[arg(long, default_value_t = 1000)]
+        bootstrap: usize,
     },
     /// Generate a static single-file HTML report (runs analyze, words, interactions).
     Report {
@@ -266,6 +279,24 @@ fn main() -> Result<()> {
                 it.events_other as f64 * 100.0 / it.events_total.max(1) as f64,
                 out.display()
             );
+            Ok(())
+        }
+        Command::Export {
+            out,
+            wahlperiode,
+            bootstrap,
+        } => {
+            let mut conn = db::open(&db::db_path(&cli.data_dir))?;
+            analyze::compute(&mut conn)?;
+            export::export(
+                &conn,
+                &out,
+                &export::ExportOptions {
+                    wahlperioden: parse_wp_list(&wahlperiode)?,
+                    bootstrap_iters: bootstrap,
+                },
+            )?;
+            eprintln!("website data written to {}", out.join("data").display());
             Ok(())
         }
         Command::Report {

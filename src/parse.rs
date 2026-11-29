@@ -42,6 +42,14 @@ fn clean(s: &Option<String>) -> Option<String> {
     opt(s).map(|v| dedouble(v).to_string())
 }
 
+fn is_iso_date(d: &str) -> bool {
+    let b = d.as_bytes();
+    b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b.iter().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+}
+
 fn speaker_id(sp: &Speaker) -> Option<String> {
     opt(&sp.id).and_then(|v| v.split_whitespace().next()).map(str::to_string)
 }
@@ -73,6 +81,12 @@ pub fn parse_all(conn: &mut Connection, data_dir: &Path, force: bool) -> Result<
              WHERE status = 'ok' AND xml_path IS NOT NULL ORDER BY wahlperiode, session",
         )?;
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    // DIP dates as fallback for malformed XML dates (e.g. sitzung-datum="02014" in WP 18).
+    let dip_dates: std::collections::HashMap<(u16, u32), String> = {
+        let mut stmt = conn.prepare("SELECT wahlperiode, session, date FROM protocol WHERE date IS NOT NULL")?;
+        stmt.query_map([], |r| Ok(((r.get(0)?, r.get(1)?), r.get(2)?)))?
             .collect::<rusqlite::Result<_>>()?
     };
     let mut st = ParseStats { protocols: todo.len(), skipped: 0, speeches: 0, failed: 0 };
@@ -140,6 +154,11 @@ pub fn parse_all(conn: &mut Connection, data_dir: &Path, force: bool) -> Result<
                 }
             };
             del.execute(params![SOURCE, wp, session])?;
+            let date = if is_iso_date(&p.date) {
+                p.date.clone()
+            } else {
+                dip_dates.get(&(wp, session)).cloned().unwrap_or_else(|| p.date.clone())
+            };
             let mut seen = std::collections::HashMap::<&str, usize>::new();
             for sp in &p.speeches {
                 // A rede_id can occur twice (e.g. main part + Anlage); keep both, suffix the 2nd.
@@ -159,7 +178,7 @@ pub fn parse_all(conn: &mut Connection, data_dir: &Path, force: bool) -> Result<
                     SOURCE,
                     wp,
                     session,
-                    p.date,
+                    date,
                     speaker_id(&sp.speaker),
                     speaker_name(&sp.speaker),
                     fraktion(&sp.speaker),
@@ -208,5 +227,7 @@ mod tests {
         assert_eq!(fraktion(&sp("DIE LINKE")).as_deref(), Some("DIE LINKE"));
         let s = Speaker { id: Some("11005217 999990074".into()), ..Default::default() };
         assert_eq!(speaker_id(&s).as_deref(), Some("11005217"));
+        assert!(is_iso_date("2014-02-13"));
+        assert!(!is_iso_date("02014"));
     }
 }
