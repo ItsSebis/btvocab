@@ -36,8 +36,8 @@ pub fn fetch(conn: &Connection, data_dir: &Path, o: &FetchOptions) -> Result<Fet
     // 1. Discovery.
     let mut todo = Vec::new();
     for &wp in &o.wahlperioden {
-        if wp < 19 {
-            eprintln!("WP {wp}: no per-session XML with speaker markup; use `fetch --archive` (planned old-format parser)");
+        if wp < 18 {
+            eprintln!("WP {wp}: no structured XML before WP 18; use `fetch --archive` (old text format)");
             continue;
         }
         let metas = dip.list_protocols(wp)?;

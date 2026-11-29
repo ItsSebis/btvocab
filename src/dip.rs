@@ -202,6 +202,7 @@ pub fn xml_url(wp: u16, session: u32) -> String {
 }
 
 /// Download a file; `Ok(None)` on 404 (e.g. XML not yet published).
+/// Note: structured XML exists from WP 18 on dserver (the Open Data page only lists WP 19+).
 pub fn download(agent: &Agent, url: &str) -> Result<Option<Vec<u8>>> {
     for attempt in 0..3u64 {
         let mut resp = agent.get(url).call().with_context(|| format!("GET {url}"))?;
@@ -226,15 +227,31 @@ pub fn fingerprint(bytes: &[u8]) -> String {
 }
 
 /// Per-WP protocol archives (`ppNN.zip`) for older Wahlperioden, from the Open Data page.
+/// Paged (10 entries per page, `offset`), so we page until a page adds nothing new.
 const ARCHIVE_LIST_URL: &str =
-    "https://www.bundestag.de/ajax/filterlist/de/services/opendata/488214-488214?limit=50&noFilterSet=true";
+    "https://www.bundestag.de/ajax/filterlist/de/services/opendata/488214-488214?noFilterSet=true";
 
 pub fn archive_urls(agent: &Agent) -> Result<Vec<(u16, String)>> {
-    let mut resp = agent.get(ARCHIVE_LIST_URL).call().context("fetching Open Data archive list")?;
-    if resp.status() != 200 {
-        bail!("archive list: HTTP {}", resp.status());
+    let mut out: Vec<(u16, String)> = Vec::new();
+    for page in 0..20 {
+        let url = format!("{ARCHIVE_LIST_URL}&offset={}", page * 10);
+        let mut resp = agent.get(&url).call().context("fetching Open Data archive list")?;
+        if resp.status() != 200 {
+            bail!("archive list: HTTP {}", resp.status());
+        }
+        let html = resp.body_mut().read_to_string()?;
+        let before = out.len();
+        out.extend(archive_links(&html));
+        out.sort();
+        out.dedup();
+        if out.len() == before {
+            break;
+        }
     }
-    let html = resp.body_mut().read_to_string()?;
+    Ok(out)
+}
+
+fn archive_links(html: &str) -> Vec<(u16, String)> {
     let mut out = Vec::new();
     for part in html.split("href=\"").skip(1) {
         let Some(url) = part.split('"').next() else { continue };
@@ -250,9 +267,7 @@ pub fn archive_urls(agent: &Agent) -> Result<Vec<(u16, String)>> {
             out.push((wp, url));
         }
     }
-    out.sort();
-    out.dedup();
-    Ok(out)
+    out
 }
 
 #[cfg(test)]
