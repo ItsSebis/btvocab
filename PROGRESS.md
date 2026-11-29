@@ -43,8 +43,8 @@ Plan: see PLAN.md. Data notes: docs/zenodo-cpp-bt.md.
 - User: polished website, Docker service on ZimaBoard (weak CPU) → build here, push to GHCR, Zima pulls automatically. Git now configured by user with GPG signing (user sebi@sebis.net) — commit normally, no -c overrides.
 - [x] `btvocab export` → build/site/data/*.json + CSVs (contract: docs/website.md); DIP-date fallback for malformed XML dates (WP 18 sessions 13–18 had sitzung-datum="02014")
 - [x] Party palette validated (docs/website.md); deploy/: Dockerfile (nginx:1.29-alpine), nginx.conf, build-site.sh, update.sh (fetch→parse→export→docker build/push if content hash changed), systemd user timer, zima/docker-compose.yml (nickfedor/watchtower — containrrr archived 2025-12-17, broken on Docker 29+)
-- [ ] web/ frontend: delegated (opus-default agent, worktree `worktree-agent-*`); if lost: redo from docs/website.md
-- [ ] WP 1–17 segmenter PLAN: sonnet agent surveys archives → scratchpad/oldfmt/FINDINGS.md; then write docs/historical.md plan (plan only, user asked to plan)
+- [x] web/ frontend merged (66.8 KB vanilla JS; reviewed screenshots light/dark/mobile)
+- [x] WP 1–17 segmenter PLAN in docs/historical.md (survey: prototype recall .974 / precision .980 vs WP 18 XML; era layouts; acceptance criteria; milestones)
 - [ ] BLOCKED on user: (a) docker socket access (`sudo usermod -aG docker sebi` + re-login), (b) `gh auth refresh -s write:packages` for GHCR push, (c) make GHCR package public once (or docker login on Zima), (d) start compose on Zima, (e) enable timer: `systemctl --user enable --now btvocab-update.timer` (needs linger for running while logged out: `loginctl enable-linger sebi`)
 - [ ] Push code to GitHub? (repo public)
 

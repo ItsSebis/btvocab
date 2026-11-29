@@ -28,25 +28,126 @@ Notes:
 - Interjections: lines in parentheses, e.g. `(Sehr wahr! rechts.)`, `(Abg. Dr. Adenauer: Herr Präsident, …)`, `(Beifall bei der SPD)`; may wrap over lines.
 - Table of contents + attendance/vote lists at start/end (must be cut).
 
+## Survey results (2026-11-29; 30 random sessions per WP, prototype segmenter)
+
+**Layout differs by era more than turn syntax does:**
+
+| WP | Layout | Page noise to strip |
+|---|---|---|
+| 1–2 | one paragraph per line | page-break captions `(Dr. Schmid [Tübingen])`, even mid-word (~70/session) |
+| 3–12 | one paragraph per line | running headers `Deutscher Bundestag — 5. Wahlperiode — 80. Sitzung. Bonn, …<TAB>4321` (50–90/session) |
+| 13 | one paragraph per line | bare name-only caption lines mid-speech (~35/session) |
+| 14–18 | hard-wrapped columns, end-of-line hyphens (~200/1000 lines), blank lines at page breaks | headers + `(A) (C)`/`(B) (D)` column markers (120–370/session) |
+
+**Speaker turns** (all eras): `Name (PARTEI):`, `Dr. Name (Ort) (PARTEI):`, `Name (PARTEI) :` (space before
+colon, WP 3–9), chair `Präsident|Vizepräsident(in)|Alterspräsident [Dr.] Name:` (largest class),
+government `Name, Bundesminister für …:` / role-only head line after a name line, Bundesrat
+`Name (Land):` (WP 7–13), `Name (Fortsetzung):`, WP 1 Fragestunde `Dr. Arndt (SPD), Anfragender:`.
+Heads can wrap over 2–3 lines with hyphenation (`BÜNDNIS 90/DIE GRÜ-` / `NEN):`); from WP 17 the chair
+head may stand alone with text on the next line. Colon lines that are **not** turns: `Ich rufe … auf:`,
+`Zu Frage B 149:`, `Frage des Abg. X:`, `Tagesordnungspunkt 14:`, `Beginn: 9.00 Uhr`, `Der Bundestag wolle beschließen:`, interjection continuation lines.
+
+**Party labels**: WP 1: SPD, CDU, CSU (separate), FDP, KPD, DP, Z, BP, WAV, FU, BHE, DRP, guests
+(`FU-Gast`, `CDU-Gast`, `FDP-Hosp.`); WP 2: GB/BHE, FVP; WP 3–9: SPD, CDU/CSU, FDP (+DP in WP 3);
+WP 10–11: + GRÜNE, `Gruppe der PDS`; WP 12: `F.D.P.`/`FDP`, `PDS/Linke Liste`, `Bündnis 90/GRÜNE`;
+WP 13–15: `F.D.P.`, PDS, BÜNDNIS 90/DIE GRÜNEN; WP 16–18: DIE LINKE. OCR damage < 0.5% of heads
+(`CDTJ/CSU`, `CDUCSU`, `F.D:P.`, `FPD`, `GRÜNNEN`, `fraktionlos`) → normalize via whitespace-stripped,
+uppercased lookup table. A Land name in the last bracket = Bundesrat, not a party.
+
+**Structure**: debate starts after `Die Sitzung wird um … eröffnet.` (WP 1–2) or `Beginn: 9.00 Uhr`
+(WP 3–18, 99–100%); ToC (`Inhalt:` / `I n h a l t :`) is 2–9% of the file before that. Ends at
+`(Schluß der Sitzung: …)` / `(Schluß: …)` / `(Schluss: …)` (missing in 0–2 files per WP). After the end:
+annexes (median 0–24% of the file; up to 53% in WP 8): corrections, absence lists, written answers,
+vote lists, printer lines, and **speeches "zu Protokoll"** with normal heads (0/session WP 1–9 →
+10–13/session WP 14–18). Some files hold **two sessions** (WP 1: 12 files, WP 4: 6, WP 3: 2), each with
+own ToC/Beginn/Schluss.
+
+**Interjections**: lines starting with `(` (250–1,100/session), 25–51% multi-line, inline negligible.
+WP 1–7 `(Abg. Dr. Wuermeling: …)` / `(Zuruf rechts: …)` without party; WP 8+ `(Wehner [SPD]: …)`.
+Detect by paren-depth tracking from a line-initial `(`; never treat their continuation lines as turns.
+
+**Text quality**: good. Turn heads damaged < 1%. Umlaut OCR loss at word start (`Offentlich` 5–14% of
+"Öffentl…" in WP 3–9, `Uber` ~2%). Orthography: `daß` WP 1–13, mixed WP 14, `dass` WP 15+.
+
+**Validation (WP 18 text vs WP 18 XML, 14 sessions, 1,905 speeches)**: recall **0.974**, precision
+**0.980** (misses: very long wrapped ministerial titles; one name spelling); word-count ratio
+median 1.006 (q90 1.09, sum 1.043 — headers/markers/hyphen splits; ~1.00 after filtering). Without the
+Schluss cut, annex speeches drop precision to 0.57 in one session. WP 18 text represents WP 14–17 layout
+only; for WP ≤ 17 the **ToC cross-check** gives a recall proxy: share of ToC speaker+party pairs found as
+turns = 0.94–0.999 across all WPs (WP 2 lowest at 0.942).
+
 ## Plan
 
-1. **`oldtext.rs` segmenter** (pure): split `<TEXT>` into turns with a line-start regex family
-   (above), joining wrapped lines and de-hyphenating line breaks; classify turn kind
-   (mp / chair / government / bundesrat / other); collect parenthesised interjections as comments.
-   Cut ToC (until first "Die Sitzung wird um … eröffnet") and annexes ("Anlage 1" …).
-2. **Speech assembly**: consecutive turns by the same speaker, interrupted only by chair/
-   interjections, form one speech; Zwischenfragen by others become separate short speeches
-   (same rule as the XML parser: main-speaker text only).
-3. **Speaker/party resolution**: party from the bracket (normalize historic labels: CDU/CSU,
-   SPD, FDP, DP, BHE/GB-BHE, KPD, BP, Zentrum, WAV, DRP, GRÜNE, PDS, PDS/Linke Liste, …);
-   person IDs via MdB-Stammdaten (`MdB-Stammdaten.zip`, names + WP + party history) for
-   speaker-level bootstrap. Government speakers via name → Stammdaten party.
-4. **Validation**: run the segmenter on WP 18 archive text and compare with WP 18 structured XML
-   by session (speech counts, per-speaker token totals) — this gives a measured error rate for
-   the old-format pipeline before trusting WP 1–17.
-5. **Era analysis**: `analyze --wahlperiode 1-21`, per-WP trend charts in the report; group
-   party families across eras (e.g. Union, SPD, FDP, Grüne/Bündnis 90, PDS/Linke).
+### Architecture
+New module `src/oldtext.rs` (pure, unit-tested) producing the same `Protocol`/`Speech`/`Segment`
+structures as `xmlparse.rs`, so `parse.rs`, metrics, analysis, export and website need no changes.
+Source tag `bt-text`; speech id `txt:<WP><session:03>-<seq:04>` (no official rede ids before WP 18).
+`fetch --archive` already downloads `ppNN.zip`; `parse` gains a second input: zip entries → `oldtext`.
+Era-specific behaviour is a small `Era` config chosen by WP (layout: unwrapped/hard-wrapped; caption
+style; interjection style), not separate parsers.
 
-Alternative/cross-check: the *Open Discourse* corpus (Richter et al., Harvard Dataverse, CC0?
-— verify licence) has all speeches 1949–2021 segmented and attributed; usable like Zenodo as an
-import source and as validation for our own segmenter.
+### Pipeline per file
+1. **Normalize**: CRLF→LF, NBSP/soft hyphen, tabs.
+2. **Split sessions**: detect multi-session files (`97. und 98. Sitzung` header, repeated
+   `Beginn:`/Schluss); process each session separately, session numbers from the header.
+3. **Cut**: keep text between debate start (`Beginn:` / `Die Sitzung wird … eröffnet.`) and the
+   Schluss marker. Keep the annex separately and extract "zu Protokoll" speeches from it, flagged
+   `in_anlage` (as the XML parser does) — excluded from default metrics (they were never spoken).
+4. **Strip page noise** (era-dependent): running headers (regex on `Deutscher Bundestag [—–-] N.
+   Wahlperiode [—–-] N. Sitzung`), page numbers, `(A)`–`(D)` column markers, page-break captions
+   (WP 1–5 `(Name)` lines whose content is the current speaker/chair; WP 13 bare-name lines),
+   printer lines.
+5. **Join lines**: in hard-wrapped eras join lines into paragraphs; de-hyphenate across line and page
+   breaks (`Ab-`+`geordneten` → `Abgeordneten`, but keep real hyphens before capitalized compounds
+   `CDU/CSU-Fraktion`, `Bundes-` + lowercase continuation is a split, `Nord-` + `Ostsee` keeps hyphen).
+6. **Interjections**: paren-depth state machine from line-initial `(`; collect as comments.
+7. **Turn detection**: ordered regex family on paragraph starts (joined heads), with negative list
+   (Fragestunde/agenda colon lines). Classify head: mp(party) / chair / government(role) /
+   bundesrat(Land) / other. Party via normalization table; unknown labels → logged, NULL.
+8. **Speech assembly** (same semantics as XML): a speech = a non-chair turn; chair turns become Chair
+   segments inside the current speech; another MP's turn starts a new speech (Zwischenfrage), the
+   main speaker's return continues their speech when it follows immediately after a chair-only or
+   question interruption (`Name (Fortsetzung)` also continues).
+9. **TOP / agenda**: from chair formulas `Ich rufe Punkt N der Tagesordnung auf:` + following title
+   paragraph → `top_id`/`top_title` (enables topic control for all eras).
+
+### Speaker identity (for speaker-level bootstrap)
+Heads give only `[Dr.] Lastname [(Ort)] (PARTEI)` in early WPs. Resolve to MdB ids with
+**MdB-Stammdaten** (`MdB-Stammdaten.zip`, WP + name + Ortszusatz + party history): unique match on
+(WP, last name, party[, Ort]); otherwise key `WP:name:party`. Government members without Stammdaten
+entry → name-based key; party from Stammdaten or the curated `config/speaker_parties.csv` (extend).
+
+### Party families for era comparisons
+Keep the original label per speech; add a `party_family` mapping for trends: Union (CDU, CSU,
+CDU/CSU), SPD, FDP (FDP, F.D.P., FVP?), Grüne (GRÜNE, Bündnis 90/GRÜNE, BÜNDNIS 90/DIE GRÜNEN),
+PDS/Linke (Gruppe der PDS, PDS/Linke Liste, PDS, DIE LINKE), AfD, BSW, Kleinparteien 1949–61
+(KPD, DP, Z, BP, WAV, FU, BHE/GB/BHE, DRP — shown individually where n is large enough), fraktionslos.
+
+### Cross-era comparability of metrics
+- **Orthography**: normalize `ß`→`ss` after short vowels per 1996 reform is hard; pragmatic: map the
+  most frequent reform pairs (`daß→dass`, `muß→muss`, `läßt→lässt`, …; list derived from WP 14 where
+  both occur) before stemming. Report MTLD with and without normalization once to show the effect.
+- **OCR umlaut loss** (`Offentlich`): fix word-initial `O/U/A`+consonant cases via a lexicon check
+  (word not in corpus vocabulary but umlaut variant frequent → replace). Measure the share fixed.
+- Transcription conventions changed (editing style of the Stenografischer Dienst), so era
+  differences partly reflect the record, not speech — state this on the website.
+
+### Validation and acceptance criteria
+1. WP 18 text vs XML (all 245 sessions, not 14): target recall ≥ 0.97, precision ≥ 0.97, word-count
+   ratio median 0.99–1.01; per-party MTLD difference text vs XML within the CI. Automated as an
+   ignored test / `btvocab validate-text --wahlperiode 18`.
+2. WP ≤ 17: ToC cross-check per session (speaker+party in ToC found as turn) ≥ 0.95 median per WP;
+   speeches-per-session and words-per-session distributions without outliers (flag sessions
+   > 3 σ for manual look).
+3. Hand-check 2 random sessions per era (WP 1, 5, 10, 13, 16): every turn boundary correct.
+4. Optional external check against *Open Discourse* (all speeches 1949–2021; verify licence) by
+   session: speech counts and per-speaker word totals.
+
+### Milestones
+1. `oldtext.rs` for WP 14–18 layout (hard-wrapped) + WP 18 validation harness (closest to ground
+   truth). 2. Unwrapped eras WP 3–13 (headers, captions, `(P) :`). 3. WP 1–2 (captions, multi-session
+   files, small parties). 4. Stammdaten speaker resolution. 5. Orthography/OCR normalization +
+   cross-era website views (trend charts already support any number of WPs).
+
+Estimated effort: milestone 1 ≈ one session of work; all five ≈ 3–4 sessions. Compute: parsing all
+18 archives takes well under a minute; metrics for ~1M speeches a few minutes on this machine.
