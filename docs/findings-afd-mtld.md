@@ -54,6 +54,16 @@ MTLD rewards variation of any kind, including invented pejorative compounds.
    The decisive factor looks like *constructive* (engaging with the bill's detail, coalition-ready)
    vs. *fundamental* opposition register.
 
+## Historical check (added after WP 14–17 were parsed from the text archives)
+
+MPs only, speaker-level MTLD means: the PDS / DIE LINKE was the **top party in every Wahlperiode
+since 1998 in which it had a parliamentary group** — WP 14: PDS 121.1 vs 111–112.5 for all others;
+WP 16: DIE LINKE 117.1 vs 110–114; WP 17: 112.0 (narrowly ahead of FDP 111.5); WP 18: 114.6 vs
+108–110 (WP 15: only 2 PDS MPs, below the 5-speaker threshold). The AfD joined at the top from WP 19.
+So the high-MTLD profile belongs to the **outsider/fundamental-opposition role across 25 years**,
+not to one party or ideology. No break between text-era WP 17 and XML-era WP 18 values, consistent
+with the text-vs-XML validation (word ratio 1.000).
+
 ## Implications for the website and for interpretation
 
 - Present MTLD as **"Abwechslung im Wortgebrauch"**, not as vocabulary *quality*; explicitly note

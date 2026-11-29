@@ -280,6 +280,26 @@ const SPEAKER_PARTIES_CSV: &str = include_str!("../config/speaker_parties.csv");
 /// Speakers without a Fraktion (government members, Bundesrat, chair) get, in order:
 /// the curated mapping, the Fraktion they most often speak for in the same WP, in any WP,
 /// else a placeholder group by role kind.
+/// Curated name-based party groups for Fraktion-less (government) speakers in the old text
+/// format, which has no speaker ids. Applied last; wins over inference.
+const SPEAKER_PARTIES_NAMES_CSV: &str = include_str!("../config/speaker_parties_names.csv");
+
+fn apply_name_overrides(conn: &Connection) -> Result<()> {
+    let mut rdr = csv::Reader::from_reader(SPEAKER_PARTIES_NAMES_CSV.as_bytes());
+    let mut upd = conn.prepare(
+        "UPDATE speech SET party = ?4, party_inferred = 1
+         WHERE fraktion IS NULL AND speaker_id IS NULL AND wahlperiode BETWEEN ?2 AND ?3
+           AND TRIM(REPLACE(REPLACE(REPLACE(speaker_name, 'Dr. ', ''), 'Prof. ', ''), 'h. c. ', '')) = ?1",
+    )?;
+    for rec in rdr.records() {
+        let rec = rec?;
+        let wp_from: i64 = rec[1].trim().parse()?;
+        let wp_to: i64 = rec[2].trim().parse()?;
+        upd.execute(params![rec[0].trim(), wp_from, wp_to, rec[3].trim()])?;
+    }
+    Ok(())
+}
+
 pub fn infer_parties(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "CREATE TEMP TABLE IF NOT EXISTS speaker_party (speaker_id TEXT PRIMARY KEY, party TEXT NOT NULL);
@@ -318,6 +338,40 @@ pub fn infer_parties(conn: &Connection) -> Result<()> {
         WHERE fraktion IS NULL;
         "#,
     )?;
+    // Old-format text speeches have no speaker ids: fall back to the same speaker *name* —
+    // same WP first, then any WP (ministers who also spoke as MPs). Names are normalized by
+    // dropping academic titles.
+    conn.execute_batch(
+        r#"
+        CREATE TEMP TABLE IF NOT EXISTS name_party AS SELECT '' AS wp, '' AS name, '' AS party LIMIT 0;
+        DELETE FROM name_party;
+        INSERT INTO name_party
+          SELECT wahlperiode, name, fraktion FROM (
+            SELECT wahlperiode, TRIM(REPLACE(REPLACE(REPLACE(speaker_name, 'Dr. ', ''), 'Prof. ', ''), 'h. c. ', '')) AS name,
+                   fraktion, COUNT(*) AS n,
+                   ROW_NUMBER() OVER (PARTITION BY wahlperiode, TRIM(REPLACE(REPLACE(REPLACE(speaker_name, 'Dr. ', ''), 'Prof. ', ''), 'h. c. ', ''))
+                                      ORDER BY COUNT(*) DESC) AS rk
+            FROM speech WHERE fraktion IS NOT NULL AND speaker_name IS NOT NULL
+            GROUP BY 1, 2, 3)
+          WHERE rk = 1;
+        CREATE INDEX IF NOT EXISTS temp.name_party_idx ON name_party(name, wp);
+        UPDATE speech SET party = COALESCE(
+            (SELECT np.party FROM name_party np
+              WHERE np.name = TRIM(REPLACE(REPLACE(REPLACE(speech.speaker_name, 'Dr. ', ''), 'Prof. ', ''), 'h. c. ', ''))
+                AND np.wp = speech.wahlperiode),
+            (SELECT np.party FROM name_party np
+              WHERE np.name = TRIM(REPLACE(REPLACE(REPLACE(speech.speaker_name, 'Dr. ', ''), 'Prof. ', ''), 'h. c. ', ''))
+                AND ABS(np.wp - speech.wahlperiode) = 1
+              ORDER BY np.wp DESC LIMIT 1),
+            party)
+        WHERE fraktion IS NULL AND speaker_id IS NULL AND speaker_name IS NOT NULL
+          AND party IN ('Regierung (ohne Fraktion)', 'sonstige', 'Bundesrat');
+        UPDATE speech SET party = 'CDU/CSU', fraktion = 'CDU/CSU' WHERE fraktion IN ('CDU', 'CSU');
+        CREATE TEMP TABLE IF NOT EXISTS name_override (name TEXT, wp_from INT, wp_to INT, party TEXT);
+        UPDATE speech SET party = 'CDU/CSU' WHERE party IN ('CDU', 'CSU');
+        "#,
+    )?;
+    apply_name_overrides(conn)?;
     Ok(())
 }
 

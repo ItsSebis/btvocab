@@ -55,7 +55,12 @@ Plan: see PLAN.md. Data notes: docs/zenodo-cpp-bt.md.
 - Pushed to GitHub (user: old commit authors don't matter). Push after each milestone from now on.
 - [x] docs/findings-afd-mtld.md: AfD MTLD lead robust to length, topic (within-TOP +12..+17), speakers; mechanism = fewer function words, far fewer "wir", more evaluative coinages/rare words, rhetorical register; Linke same profile. Proposed website explainer + new cheap metrics (function-word share, wir/Sie rate, rare words, rhetorical questions) — not yet implemented.
 - [x] Budget estimates in docs/factcheck-emotion.md §3 (measured corpus sizes; scenarios $0 / ≈$20 Haiku / ≈$710 Opus for WP 18–21; full corpus ≈$70 / ≈$2,650; human review is the real cost). User: plan only for now; Anthropic API key "soon".
-- [ ] Segmenter milestone 1 (WP 14–18 + validate-text): agent hit usage limit mid-work; WIP checkpoint committed on branch `worktree-agent-a179c713c87077a73` (src/oldtext.rs ~1.7k lines, src/textarchive.rs); resumed. If lost: continue from that branch, not from scratch
+- [x] Segmenter milestone 1 merged (src/oldtext.rs, src/textarchive.rs, `validate-text`, `parse --archive`): WP 18 text vs XML speech recall 0.995 / precision 0.969 (0.976 w/o 5 sessions with incomplete XML), word ratio median 1.000; WP 14–17 parsed into live DB: 96,729 speeches in ~21 s.
+- [x] Fixed xmlparse bug found by validation: inline speech text after the speaker announcement was dropped (~5k paragraphs WP 18–20).
+- [x] Party inference for text speeches (no speaker ids): name-based, same WP or ±1 WP; curated config/speaker_parties_names.csv (Lafontaine etc.); CDU/CSU labels unified. Remaining unassigned gov speeches: 127/12/41/46 (WP 14–17).
+- [ ] Follow-up: role strings sometimes contain leaked interjections ("(von der SPD mit Beifall begrüßt)") — strip in oldtext.rs.
+- [ ] Next segmenter milestones: WP 3–13 (unwrapped layout), WP 1–2, Stammdaten speaker ids, orthography/OCR normalization (docs/historical.md).
+- Website export default now WP 14–21; update.sh parses archives (incremental).
 
 ## Next
 - [ ] Historical WP 1–17: implement docs/historical.md plan (oldtext.rs segmenter, validate on WP 18 archive text vs WP 18 XML)

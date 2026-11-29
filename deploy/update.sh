@@ -5,7 +5,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 IMAGE=${BTVOCAB_IMAGE:-ghcr.io/itssebis/btvocab-site}
-WPS=${BTVOCAB_WPS:-18-21}
+WPS=${BTVOCAB_WPS:-18-21}          # structured XML (fetch/parse)
+TEXT_WPS=${BTVOCAB_TEXT_WPS:-14-17} # text archives (static, parsed once; incremental)
+SITE_WPS=${BTVOCAB_SITE_WPS:-14-21}
 log() { echo "[$(date -Is)] $*"; }
 
 log "build binary"
@@ -13,7 +15,8 @@ cargo build --release --quiet
 BIN=./target/release/btvocab
 log "fetch";  "$BIN" fetch --wahlperiode "$WPS"
 log "parse";  "$BIN" parse
-log "export + assemble site"; BTVOCAB_WPS="$WPS" deploy/build-site.sh
+log "parse archives"; "$BIN" fetch --archive --wahlperiode "$TEXT_WPS"; "$BIN" parse --archive --wahlperiode "$TEXT_WPS"
+log "export + assemble site"; BTVOCAB_WPS="$SITE_WPS" deploy/build-site.sh
 
 # Content hash of the site, ignoring the generation timestamp in meta.json.
 HASH=$( (cd build/site && find . -type f ! -name meta.json -print0 | sort -z | xargs -0 sha256sum;
