@@ -9,6 +9,7 @@ mod dip;
 mod fetch;
 mod interactions;
 mod metrics;
+mod parse;
 mod report;
 mod stats;
 mod text;
@@ -49,17 +50,17 @@ enum Command {
         #[arg(long)]
         archive: bool,
     },
-    /// Parse downloaded protocol XML into speeches + comments.
+    /// Parse downloaded official XML (WP 18+) into speeches, comments and quotes (incremental).
     Parse {
-        /// Input directory with protocol XML files. Default: <data-dir>/raw.
+        /// Re-parse all protocols even if unchanged.
         #[arg(long)]
-        input: Option<PathBuf>,
+        force: bool,
     },
     /// Compute per-speech metrics (MTLD, readability, rarity, ...).
     Analyze {
-        /// Restrict the summary to these Wahlperioden (comma-separated). Empty = all.
-        #[arg(long, value_delimiter = ',', default_value = "20,21")]
-        wahlperiode: Vec<u16>,
+        /// Wahlperioden: list and/or ranges, e.g. "20-21" or "18-21".
+        #[arg(long, default_value = "20-21")]
+        wahlperiode: String,
         /// Summary CSV path. Default: <data-dir>/summary.csv.
         #[arg(long)]
         out: Option<PathBuf>,
@@ -78,9 +79,9 @@ enum Command {
     },
     /// Distinctive vocabulary per party (weighted log-odds vs. other parties, per WP).
     Words {
-        /// Wahlperioden (comma-separated). Empty = all.
-        #[arg(long, value_delimiter = ',', default_value = "20,21")]
-        wahlperiode: Vec<u16>,
+        /// Wahlperioden: list and/or ranges, e.g. "20-21" or "18-21".
+        #[arg(long, default_value = "20-21")]
+        wahlperiode: String,
         /// Output CSV path. Default: <data-dir>/distinctive_words.csv.
         #[arg(long)]
         out: Option<PathBuf>,
@@ -105,9 +106,9 @@ enum Command {
     },
     /// Applause / heckle / laughter matrix between parties from interjection comments.
     Interactions {
-        /// Wahlperioden (comma-separated). Empty = all.
-        #[arg(long, value_delimiter = ',', default_value = "20,21")]
-        wahlperiode: Vec<u16>,
+        /// Wahlperioden: list and/or ranges, e.g. "20-21" or "18-21".
+        #[arg(long, default_value = "20-21")]
+        wahlperiode: String,
         /// Output CSV path. Default: <data-dir>/interactions.csv.
         #[arg(long)]
         out: Option<PathBuf>,
@@ -123,9 +124,9 @@ enum Command {
         /// Output HTML path. Default: <data-dir>/report.html.
         #[arg(long)]
         out: Option<PathBuf>,
-        /// Wahlperioden (comma-separated).
-        #[arg(long, value_delimiter = ',', default_value = "20,21")]
-        wahlperiode: Vec<u16>,
+        /// Wahlperioden: list and/or ranges, e.g. "20-21" or "18-21".
+        #[arg(long, default_value = "20-21")]
+        wahlperiode: String,
         /// Only MPs: exclude speeches given in a government role.
         #[arg(long)]
         exclude_government: bool,
@@ -169,7 +170,19 @@ fn main() -> Result<()> {
             );
             Ok(())
         }
-        Command::Parse { .. } => not_implemented("parse"),
+        Command::Parse { force } => {
+            let mut conn = db::open(&db::db_path(&cli.data_dir))?;
+            let st = parse::parse_all(&mut conn, &cli.data_dir, force)?;
+            eprintln!(
+                "{} protocols: {} parsed into {} speeches, {} unchanged, {} failed",
+                st.protocols,
+                st.protocols - st.skipped - st.failed,
+                st.speeches,
+                st.skipped,
+                st.failed
+            );
+            Ok(())
+        }
         Command::Analyze {
             wahlperiode,
             out,
@@ -181,7 +194,7 @@ fn main() -> Result<()> {
             let mut conn = db::open(&db::db_path(&cli.data_dir))?;
             analyze::compute(&mut conn)?;
             let opts = analyze::SummaryOptions {
-                wahlperioden: wahlperiode,
+                wahlperioden: parse_wp_list(&wahlperiode)?,
                 min_tokens,
                 exclude_government,
                 min_speakers,
@@ -207,7 +220,7 @@ fn main() -> Result<()> {
             let mut conn = db::open(&db::db_path(&cli.data_dir))?;
             analyze::compute(&mut conn)?;
             let pop = analyze::SummaryOptions {
-                wahlperioden: wahlperiode,
+                wahlperioden: parse_wp_list(&wahlperiode)?,
                 min_tokens,
                 exclude_government,
                 min_speakers: 0,
@@ -234,7 +247,7 @@ fn main() -> Result<()> {
             let mut conn = db::open(&db::db_path(&cli.data_dir))?;
             analyze::compute(&mut conn)?;
             let pop = analyze::SummaryOptions {
-                wahlperioden: wahlperiode,
+                wahlperioden: parse_wp_list(&wahlperiode)?,
                 min_tokens: 0,
                 exclude_government: false,
                 min_speakers: 0,
@@ -263,7 +276,7 @@ fn main() -> Result<()> {
             let mut conn = db::open(&db::db_path(&cli.data_dir))?;
             analyze::compute(&mut conn)?;
             let opts = analyze::SummaryOptions {
-                wahlperioden: wahlperiode,
+                wahlperioden: parse_wp_list(&wahlperiode)?,
                 min_tokens: 50,
                 exclude_government,
                 min_speakers: 5,
@@ -348,8 +361,4 @@ fn parse_wp_list(s: &str) -> Result<Vec<u16>> {
     out.sort();
     out.dedup();
     Ok(out)
-}
-
-fn not_implemented(cmd: &str) -> Result<()> {
-    bail!("`{cmd}` is not implemented yet")
 }

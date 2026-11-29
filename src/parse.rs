@@ -27,22 +27,42 @@ fn opt(s: &Option<String>) -> Option<&str> {
     s.as_deref().map(str::trim).filter(|s| !s.is_empty())
 }
 
+/// Upstream XML sometimes duplicates a whole speaker block inside itself
+/// ("SvenjaSvenja", "SPDSPD", redner id="11005217 999990074"). Undo exact doubling.
+fn dedouble(s: &str) -> &str {
+    let n = s.len();
+    if n >= 2 && n % 2 == 0 && s.is_char_boundary(n / 2) && s[..n / 2] == s[n / 2..] {
+        &s[..n / 2]
+    } else {
+        s
+    }
+}
+
+fn clean(s: &Option<String>) -> Option<String> {
+    opt(s).map(|v| dedouble(v).to_string())
+}
+
+fn speaker_id(sp: &Speaker) -> Option<String> {
+    opt(&sp.id).and_then(|v| v.split_whitespace().next()).map(str::to_string)
+}
+
 fn speaker_name(sp: &Speaker) -> Option<String> {
-    let parts: Vec<&str> = [&sp.titel, &sp.vorname, &sp.namenszusatz, &sp.nachname]
+    let parts: Vec<String> = [&sp.titel, &sp.vorname, &sp.namenszusatz, &sp.nachname]
         .into_iter()
-        .filter_map(opt)
+        .filter_map(clean)
         .collect();
     (!parts.is_empty()).then(|| parts.join(" "))
 }
 
-/// Normalize a Fraktion label from the XML to the labels used everywhere else.
+/// Normalize a Fraktion label to the labels used everywhere else. Unrecognized values
+/// (markup errors such as "Bremen", "SPDCDU/CSU", text spill-over) become NULL, so the
+/// party is inferred from the speaker's other speeches instead.
 fn fraktion(sp: &Speaker) -> Option<String> {
-    let raw = opt(&sp.fraktion)?;
-    Some(
-        canonical_party(raw)
-            .map(str::to_string)
-            .unwrap_or_else(|| raw.to_string()),
-    )
+    let raw = clean(&sp.fraktion)?;
+    let squashed = raw.replace("BÜNDNIS90", "BÜNDNIS 90");
+    canonical_party(&squashed)
+        .filter(|c| squashed.len() <= c.len() + 4) // reject concatenations / spill-over
+        .map(str::to_string)
 }
 
 pub fn parse_all(conn: &mut Connection, data_dir: &Path, force: bool) -> Result<ParseStats> {
@@ -69,7 +89,20 @@ pub fn parse_all(conn: &mut Connection, data_dir: &Path, force: bool) -> Result<
             if !force && parsed_hash.as_deref() == Some(fp.as_str()) {
                 return (wp, session, fp, Ok(None));
             }
-            let r = xmlparse::parse(&bytes).with_context(|| rel.clone()).map(Some);
+            let r = xmlparse::parse(&bytes)
+                .with_context(|| rel.clone())
+                .and_then(|p| {
+                    // Upstream files are occasionally mislabelled (dserver 18020.xml contains
+                    // session 21) — never attribute speeches to the wrong session.
+                    if (p.wahlperiode, p.session) != (wp, session) {
+                        anyhow::bail!(
+                            "{rel} contains protocol {}/{} instead of {wp}/{session}",
+                            p.wahlperiode,
+                            p.session
+                        );
+                    }
+                    Ok(Some(p))
+                });
             (wp, session, fp, r)
         })
         .collect();
@@ -97,7 +130,11 @@ pub fn parse_all(conn: &mut Connection, data_dir: &Path, force: bool) -> Result<
                 }
                 Ok(Some(p)) => p,
                 Err(e) => {
-                    eprintln!("  {wp}/{session}: parse failed: {e:#}");
+                    eprintln!("  {wp}/{session}: skipped: {e:#}");
+                    tx.execute(
+                        "UPDATE protocol SET status = ?3 WHERE wahlperiode = ?1 AND session = ?2",
+                        params![wp, session, format!("error: {e:#}")],
+                    )?;
                     st.failed += 1;
                     continue;
                 }
@@ -123,7 +160,7 @@ pub fn parse_all(conn: &mut Connection, data_dir: &Path, force: bool) -> Result<
                     wp,
                     session,
                     p.date,
-                    opt(&sp.speaker.id),
+                    speaker_id(&sp.speaker),
                     speaker_name(&sp.speaker),
                     fraktion(&sp.speaker),
                     role,
@@ -148,4 +185,28 @@ pub fn parse_all(conn: &mut Connection, data_dir: &Path, force: bool) -> Result<
     tx.commit()?;
     eprintln!("parse finished in {:.1}s", start.elapsed().as_secs_f64());
     Ok(st)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sp(fr: &str) -> Speaker {
+        Speaker { fraktion: Some(fr.to_string()), ..Default::default() }
+    }
+
+    #[test]
+    fn cleans_upstream_errors() {
+        assert_eq!(dedouble("SvenjaSvenja"), "Svenja");
+        assert_eq!(dedouble("Anna"), "Anna");
+        assert_eq!(fraktion(&sp("SPDSPD")).as_deref(), Some("SPD"));
+        assert_eq!(fraktion(&sp("SPDCDU/CSU")), None);
+        assert_eq!(fraktion(&sp("Bremen")), None);
+        assert_eq!(fraktion(&sp("BÜNDNIS90/DIE GRÜNEN")).as_deref(), Some("BÜNDNIS 90/DIE GRÜNEN"));
+        assert_eq!(fraktion(&sp("CDU/CSU: Ich glaube, ich habe auch nicht gesagt – –")), None);
+        assert_eq!(fraktion(&sp("fraktionslos")).as_deref(), Some("fraktionslos"));
+        assert_eq!(fraktion(&sp("DIE LINKE")).as_deref(), Some("DIE LINKE"));
+        let s = Speaker { id: Some("11005217 999990074".into()), ..Default::default() };
+        assert_eq!(speaker_id(&s).as_deref(), Some("11005217"));
+    }
 }
