@@ -51,6 +51,8 @@ pub struct ParsedArchive {
     pub protocols: Vec<Protocol>,
     pub stats: TextStats,
     pub failed: Vec<String>,
+    /// Sessions already parsed from an earlier file of the archive (skipped).
+    pub duplicates: Vec<String>,
 }
 
 /// Parse all sessions of one WP archive (in parallel).
@@ -63,12 +65,24 @@ pub fn parse_archive(wp: u16, bytes: &[u8]) -> Result<ParsedArchive> {
             (name, oldtext::parse_text_protocol_stats(w, &d.text, &d.nr, &d.date))
         })
         .collect();
-    let mut out = ParsedArchive { protocols: Vec::new(), stats: TextStats::default(), failed: Vec::new() };
+    let mut out =
+        ParsedArchive { protocols: Vec::new(), stats: TextStats::default(), failed: Vec::new(), duplicates: Vec::new() };
+    // Some archives hold the same (double) session in two files (e.g. 03097.xml and 03098.xml
+    // both contain "97. und 98. Sitzung"): keep the first file's copy.
+    let mut seen = std::collections::HashSet::new();
     for (name, r) in res {
         match r {
             Ok((ps, st)) => {
                 out.stats.merge(&st);
-                out.protocols.extend(ps);
+                let sessions: std::collections::HashSet<u32> = ps.iter().map(|p| p.session).collect();
+                for p in ps {
+                    if seen.contains(&p.session) {
+                        out.duplicates.push(format!("{name}: session {}", p.session));
+                    } else {
+                        out.protocols.push(p);
+                    }
+                }
+                seen.extend(sessions);
             }
             Err(e) => out.failed.push(format!("{name}: {e:#}")),
         }
@@ -133,7 +147,8 @@ pub fn store_archives(
             }
         };
         st.archives += 1;
-        let fp = fingerprint(&bytes);
+        // Re-parse when the segmenter changed, too.
+        let fp = format!("{}+seg{}", fingerprint(&bytes), oldtext::SEGMENTER_VERSION);
         let old: Option<String> = conn
             .query_row("SELECT hash FROM archive WHERE wahlperiode = ?1", [wp], |r| r.get(0))
             .ok();
@@ -144,7 +159,11 @@ pub fn store_archives(
         }
         let t = Instant::now();
         let pa = parse_archive(wp, &bytes)?;
+        if !pa.duplicates.is_empty() {
+            eprintln!("  WP {wp}: {} sessions found twice, kept the first copy: {}", pa.duplicates.len(), pa.duplicates.join(", "));
+        }
         for f in &pa.failed {
+
             eprintln!("  WP {wp}: {f}");
         }
         let n_unknown: usize = pa.stats.unknown_parties.values().sum();
@@ -728,7 +747,193 @@ fn print_score(label: &str, s: &Score, sessions: &[(u32, Score)]) {
     );
 }
 
+fn toc_party(p: &str) -> &str {
+    if matches!(p, "CDU" | "CSU") { "CDU/CSU" } else { p }
+}
+
+/// MPs (surname key, party) taking turns in the parsed speeches: main speakers and (with
+/// `others`) Zwischenfragen.
+fn parsed_mps(p: &Protocol, others: bool) -> std::collections::HashSet<(String, String)> {
+    let mut out = std::collections::HashSet::new();
+    for s in &p.speeches {
+        if !others {
+            if let Some(f) = opt(&s.speaker.fraktion) {
+                out.insert((name_key(opt(&s.speaker.nachname)), toc_party(f).to_string()));
+            }
+            continue;
+        }
+        let sps = std::iter::once(&s.speaker).chain(s.segments.iter().filter_map(|g| match &g.speaker {
+            xmlparse::SegmentSpeaker::Other(o) => Some(o),
+            _ => None,
+        }));
+        for sp in sps {
+            if let Some(f) = opt(&sp.fraktion) {
+                out.insert((name_key(opt(&sp.nachname)), toc_party(f).to_string()));
+            }
+        }
+    }
+    out
+}
+
+struct TocResult {
+    name: String,
+    session: u32,
+    toc: usize,
+    found: usize,
+    parsed: usize,
+    in_toc: usize,
+    speeches: usize,
+    words: usize,
+    missed: Vec<(String, String)>,
+}
+
+impl TocResult {
+    fn recall(&self) -> f64 {
+        self.found as f64 / self.toc.max(1) as f64
+    }
+}
+
+/// `validate-text` for WPs without XML: ToC cross-check. Recall proxy = share of the MPs listed
+/// in a session's table of contents that occur as turn heads; precision proxy = share of parsed
+/// MP heads listed in the ToC (the ToC omits some short turns, so this is a lower bound).
+fn validate_toc(wp: u16, docs: &[(String, oldtext::ArchiveDoc)], o: &ValidateOptions) -> Result<()> {
+    let t0 = Instant::now();
+    let results: Vec<Result<(Vec<TocResult>, TextStats)>> = docs
+        .par_iter()
+        .map(|(name, d)| {
+            let (ps, st) =
+                oldtext::parse_text_protocol_stats(wp, &d.text, &d.nr, &d.date).with_context(|| name.clone())?;
+            if o.dump {
+                let mut s = format!("== {name}\n");
+                for sp in ps.iter().flat_map(|p| &p.speeches) {
+                    s.push_str(&speech_line(sp));
+                    s.push('\n');
+                }
+                print!("{s}");
+            }
+            for sp in ps.iter().flat_map(|p| &p.speeches).filter(|s| o.show.contains(&s.rede_id)) {
+                println!("== {}\n{}\n-- comments: {:?}\n", speech_line(sp), sp.main_text(), sp.comments);
+            }
+            // Per file: a file with two sessions has one joint ToC.
+            let toc: std::collections::HashSet<(String, String)> = st
+                .toc
+                .iter()
+                .flat_map(|(_, v)| v.iter().map(|(n, pa)| (name_key(Some(n)), toc_party(pa).to_string())))
+                .collect();
+            let all: std::collections::HashSet<_> = ps.iter().flat_map(|p| parsed_mps(p, true)).collect();
+            let main: std::collections::HashSet<_> = ps.iter().flat_map(|p| parsed_mps(p, false)).collect();
+            let missed: Vec<_> = toc.iter().filter(|k| !all.contains(*k)).cloned().collect();
+            if o.verbose && toc.len() >= 3 {
+                let extra: Vec<_> = main.iter().filter(|k| !toc.contains(*k)).collect();
+                if !extra.is_empty() {
+                    println!("{name}: main speakers not in ToC: {extra:?}");
+                }
+            }
+            let out = vec![TocResult {
+                name: name.clone(),
+                session: ps.first().map(|p| p.session).unwrap_or(0),
+                toc: toc.len(),
+                found: toc.len() - missed.len(),
+                parsed: main.len(),
+                in_toc: main.iter().filter(|k| toc.contains(*k)).count(),
+                speeches: ps.iter().map(|p| p.speeches.len()).sum(),
+                words: ps.iter().flat_map(|p| &p.speeches).map(|s| n_words(&s.main_text())).sum(),
+                missed,
+            }];
+            Ok((out, st))
+        })
+        .collect();
+    let mut rs = Vec::new();
+    let mut stats = TextStats::default();
+    let mut failed = 0;
+    for r in results {
+        match r {
+            Ok((r, st)) => {
+                stats.merge(&st);
+                rs.extend(r);
+            }
+            Err(e) => {
+                failed += 1;
+                eprintln!("failed: {e:#}")
+            }
+        }
+    }
+    rs.sort_by_key(|r| r.session);
+    let sum = |f: fn(&TocResult) -> usize| rs.iter().map(f).sum::<usize>();
+    let (toc, found, parsed, in_toc) = (sum(|r| r.toc), sum(|r| r.found), sum(|r| r.parsed), sum(|r| r.in_toc));
+    let with_toc: Vec<&TocResult> = rs.iter().filter(|r| r.toc >= 3).collect();
+    let mut rec: Vec<f64> = with_toc.iter().map(|r| r.recall()).collect();
+    rec.sort_by(f64::total_cmp);
+    let mut prec: Vec<f64> =
+        with_toc.iter().filter(|r| r.parsed > 0).map(|r| r.in_toc as f64 / r.parsed as f64).collect();
+    prec.sort_by(f64::total_cmp);
+    println!(
+        "WP {wp}: {} files ({failed} failed), {} parsed, {} speeches, in {:.2}s",
+        docs.len(),
+        rs.len(),
+        sum(|r| r.speeches),
+        t0.elapsed().as_secs_f64()
+    );
+    println!(
+        "ToC cross-check (files with >= 3 ToC MPs: {}): recall {:.4} (file median {:.3}, q10 {:.3}); precision proxy (main speakers in ToC) {:.4} (median {:.3})",
+        with_toc.len(),
+        found as f64 / toc.max(1) as f64,
+        quantile(&rec, 0.5),
+        quantile(&rec, 0.1),
+        in_toc as f64 / parsed.max(1) as f64,
+        quantile(&prec, 0.5),
+    );
+    let mut sp: Vec<f64> = rs.iter().map(|r| r.speeches as f64).collect();
+    sp.sort_by(f64::total_cmp);
+    let mut wd: Vec<f64> = rs.iter().map(|r| r.words as f64).collect();
+    wd.sort_by(f64::total_cmp);
+    println!(
+        "speeches/file median {:.0} (q10 {:.0}, q90 {:.0}); words/file median {:.0} (q10 {:.0}, q90 {:.0}); files without speeches: {}",
+        quantile(&sp, 0.5),
+        quantile(&sp, 0.1),
+        quantile(&sp, 0.9),
+        quantile(&wd, 0.5),
+        quantile(&wd, 0.1),
+        quantile(&wd, 0.9),
+        rs.iter().filter(|r| r.speeches == 0).count()
+    );
+    println!("missing Beginn: {}, missing Schluss: {}", stats.missing_beginn, stats.missing_schluss);
+    if !stats.unknown_parties.is_empty() {
+        let mut v: Vec<_> = stats.unknown_parties.iter().collect();
+        v.sort_by(|a, b| b.1.cmp(a.1));
+        println!("unknown party labels in heads: {:?}", &v[..v.len().min(25)]);
+    }
+    let mut worst = with_toc.clone();
+    worst.sort_by(|a, b| a.recall().total_cmp(&b.recall()));
+    println!("worst files by ToC recall (found/toc, parsed main MPs, speeches):");
+    for r in worst.iter().take(o.worst) {
+        println!(
+            "  {} (session {}): {}/{}  {}  {}  missed {:?}",
+            r.name,
+            r.session,
+            r.found,
+            r.toc,
+            r.parsed,
+            r.speeches,
+            &r.missed[..r.missed.len().min(6)]
+        );
+    }
+    if o.verbose {
+        let mut missed: std::collections::BTreeMap<String, usize> = Default::default();
+        for r in &rs {
+            for (n, p) in &r.missed {
+                *missed.entry(format!("{n} ({p})")).or_default() += 1;
+            }
+        }
+        let mut v: Vec<_> = missed.into_iter().collect();
+        v.sort_by(|a, b| b.1.cmp(&a.1));
+        println!("most often missed ToC MPs: {:?}", &v[..v.len().min(40)]);
+    }
+    Ok(())
+}
+
 /// `validate-text`: parse the text archive of a WP that also has XML and compare per session.
+/// For WPs without XML: ToC cross-check (`validate_toc`).
 pub fn validate(data_dir: &Path, wp: u16, o: &ValidateOptions) -> Result<()> {
     let path = archive_path(data_dir, wp);
     let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
@@ -745,6 +950,9 @@ pub fn validate(data_dir: &Path, wp: u16, o: &ValidateOptions) -> Result<()> {
         .collect();
     if docs.is_empty() {
         bail!("no session documents in {}", path.display());
+    }
+    if wp < FIRST_XML_WP {
+        return validate_toc(wp, &docs, o);
     }
     let results: Vec<Result<(Vec<SessionResult>, TextStats)>> = docs
         .par_iter()
