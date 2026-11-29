@@ -3,6 +3,9 @@
 //! See PLAN.md for the research notes and roadmap. All subcommands are
 //! currently stubs (Phase 0 scaffold).
 
+mod metrics;
+mod text;
+
 use std::path::PathBuf;
 
 use anyhow::{Result, bail};
