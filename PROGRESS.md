@@ -71,7 +71,7 @@ Plan: see PLAN.md. Data notes: docs/zenodo-cpp-bt.md.
 - User 2026-11-29: (1) use the PUBLIC DIP key with automated updates; (2) installing deps is fine if secure; (3) fetch WP 19–21 now, design for as far back as possible (era comparisons).
 - DIP key resolution: env DIP_API_KEY → cache data/dip_api_key.txt → extract from `https://search.dip.bundestag.de/api/v1/openapi.yaml` (ApiKeyHeader example = current public key; matches help page "gültig bis Ende Mai 2027": R2BZaee.…). On 401: refresh once from openapi.yaml. Do NOT use the website's internal `portalApiKey` from dip-config.js.
 - XML URLs: `https://dserver.bundestag.de/btp/{WW}/{WW}{NNN}.xml` (WP 19+). Newest sessions have PDF before XML (status 'no_xml_yet', retry next run).
-- GitHub repo created by user: origin git@github.com:ItsSebis/btvocab.git (PUBLIC, default branch master). Not pushed yet — ask user (commits carry their email as author).
+- GitHub repo created by user: origin git@github.com:ItsSebis/btvocab.git (PUBLIC, default branch main (renamed by user from master)). Pushed; push to `main` after each milestone.
 - Party comparison population (default): role_kind IS NULL or 'regierung' (exclude bundesrat/chair/other), chair_suspect = 0, text tokens >= 50. Government speeches reported also separately (is_government = role_kind='regierung').
 - Government speakers (fraktion NA, role set): `party` = most frequent fraktion of same `redner_id` in same WP, else any WP, else `Regierung (ohne Fraktion)`. `is_government` flag kept.
 - Chair-text leakage (~1.4%, flagged `chair_suspect`) accepted for prototype; fix comes with own XML parser.
