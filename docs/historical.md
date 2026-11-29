@@ -151,3 +151,27 @@ PDS/Linke (Gruppe der PDS, PDS/Linke Liste, PDS, DIE LINKE), AfD, BSW, Kleinpart
 
 Estimated effort: milestone 1 ≈ one session of work; all five ≈ 3–4 sessions. Compute: parsing all
 18 archives takes well under a minute; metrics for ~1M speeches a few minutes on this machine.
+
+## Status: milestone 1 done (hard-wrapped layout WP 14–18)
+
+Code: `src/oldtext.rs` (segmenter, pure), `src/textarchive.rs` (`parse --archive`, `validate-text`).
+
+- `btvocab parse --archive --wahlperiode 14-17` stores speeches with source `bt-text`, id
+  `txt:T<WP><session:03><seq:04>`, `speaker_id` NULL, comments as for XML; annex speeches
+  ("zu Protokoll", § 31 GO explanations with heads) are stored too (as `parse` does for XML).
+  Incremental via table `archive` (WP, zip fingerprint); `--force` re-parses. WP ≥ 18 is skipped
+  unless `--include-overlap`. WP 14–17: 927 parts / 96,729 speeches in ~18 s (mostly SQLite).
+- `btvocab validate-text --wahlperiode 18 [--sessions N,M] [--verbose] [--dump] [--show ID]`.
+  Result (244 sessions; 18/020.xml holds session 21 and is skipped):
+  speeches recall 0.995, precision 0.969 (0.976 without 5 sessions whose XML lacks speeches:
+  25, 26, 30, 35, 83); turn level (convention-neutral) 0.993 / 0.988; word ratio median 1.000,
+  q10 1.000, q90 1.006; party agreement 1.000 where the head has a party (government heads
+  carry none; XML gives some ministers a Fraktion). Annex speeches recall 0.997, precision 0.977.
+- Ground-truth caveats found: early WP 18 XML keeps Fragestunden/Befragungen outside `<rede>`
+  (those text speeches are excluded from the comparison); some sessions split Zwischenfragen
+  into separate `<rede>`s (158), place § 31 explanations in the plenary part, or misorder
+  speeches; `xmlparse` drops the text following an inline head in the same `<p>` (annex speeches
+  "Name (P): erster Absatz …"), so XML annex speeches lack their first paragraph (ratio 1.11).
+- Text quirks handled: page captions before/after running headers, doubled headers,
+  `eröffnet .` spacing (2015+), a fully doubled text layer (17/250), a repeated Gedenkstunde
+  (14/17), Befragung/Fragestunde turns as separate speeches.
