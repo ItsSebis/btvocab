@@ -415,7 +415,16 @@ impl State {
                     t.state = 1;
                 }
             }
-            Kind::RednerP => {}
+            Kind::RednerP => {
+                // "Name (Fraktion): erster Absatz" — speech text can follow the announcement
+                // inside the same <p klasse="redner"> (≈ 5k cases in WP 18–20). Keep it.
+                if let Some(i) = text.find(':') {
+                    let rest = text[i + 1..].trim();
+                    if !rest.is_empty() {
+                        self.add_paragraph(rest.to_string());
+                    }
+                }
+            }
         }
     }
 
@@ -469,6 +478,9 @@ impl State {
             if c.kind == Kind::RednerP {
                 if c.field.is_some() {
                     c.field_buf.push_str(s);
+                } else if c.speaker.is_none() {
+                    // After </redner>: the visible announcement (+ possibly speech text).
+                    c.text.push_str(s);
                 }
             } else {
                 c.text.push_str(s);
@@ -745,5 +757,16 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn keeps_speech_text_inline_after_announcement() {
+        let xml = r#"<dbtplenarprotokoll wahlperiode="20" sitzung-nr="57" sitzung-datum="06.10.2022"><sitzungsverlauf><tagesordnungspunkt top-id="TOP 1"><rede id="ID205700100"><p klasse="redner"><redner id="1"><name><vorname>Anna</vorname><nachname>Muster</nachname><fraktion>SPD</fraktion></name></redner>Anna Muster (SPD): Wir als Koalition handeln.</p><p klasse="J">Zweiter Absatz.</p></rede></tagesordnungspunkt></sitzungsverlauf></dbtplenarprotokoll>"#;
+        let p = parse(xml.as_bytes()).unwrap();
+        assert_eq!(p.speeches[0].main_text(), "Wir als Koalition handeln. Zweiter Absatz.");
+        // Announcement-only paragraph adds nothing.
+        let xml2 = xml.replace(" Wir als Koalition handeln.", "");
+        let p2 = parse(xml2.as_bytes()).unwrap();
+        assert_eq!(p2.speeches[0].main_text(), "Zweiter Absatz.");
     }
 }
