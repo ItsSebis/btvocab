@@ -1400,6 +1400,9 @@ fn top_from_text(p: &str) -> Option<String> {
     top_call(p).map(|(id, _)| id)
 }
 
+/// Dashes in agenda lines; `\u{96}` / `\u{97}` are mis-decoded cp1252 en/em dashes in some files.
+const DASHES: [char; 5] = ['—', '–', '-', '\u{96}', '\u{97}'];
+
 /// Longest title (chars) kept.
 const TITLE_MAX: usize = 500;
 
@@ -1417,6 +1420,12 @@ const TITLE_CUTS: &[&str] = &[
     " Ich rufe ",
     " Wir kommen",
     " Es handelt sich",
+    " Es liegt",
+    " Es liegen",
+    " Gemäß ",
+    " Zu Beginn",
+    " Wir beginnen",
+    " Zunächst ",
     " Hierzu ",
     " Dazu ",
     " Redetext",
@@ -1451,7 +1460,7 @@ fn cut_title(s: &str) -> (&str, bool) {
             }
         }
     }
-    (s[..end].trim_end_matches(|c: char| c.is_whitespace() || c == ',' || c == ':' || c == '—' || c == '–'), cut)
+    (s[..end].trim_end_matches(|c: char| c.is_whitespace() || c == ',' || c == ':' || c == '—' || c == '–' || c == '\u{96}' || c == '\u{97}'), cut)
 }
 
 /// Byte offset of a `— Drucksache …` mark (dash before the word, or paragraph start).
@@ -1462,8 +1471,8 @@ fn drucksache_cut(s: &str) -> Option<usize> {
         let before = s[..i].trim_end();
         // The dash may be lost in the text; a double space then marks the spot.
         let dashless = s[..i].ends_with("  ") || s[..i].ends_with('\t');
-        if before.is_empty() || before.ends_with(['—', '–', '-']) || dashless {
-            return Some(before.trim_end_matches(['—', '–', '-']).trim_end().len());
+        if before.is_empty() || before.ends_with(DASHES) || dashless {
+            return Some(before.trim_end_matches(DASHES).trim_end().len());
         }
         from = i + 10;
     }
@@ -1472,7 +1481,7 @@ fn drucksache_cut(s: &str) -> Option<usize> {
 
 /// Paragraph that is only a Drucksache reference (`— Drucksache V/4149 —`, `Drucksachen 8/153`).
 fn is_drucksache_line(q: &str) -> bool {
-    q.trim_start_matches(['—', '–', '-', ' ']).starts_with("Drucksache")
+    q.trim_start_matches(['—', '–', '-', '\u{96}', '\u{97}', ' ']).starts_with("Drucksache")
 }
 
 /// Openings of chair speech (never part of an agenda title).
@@ -1530,6 +1539,16 @@ fn strip_enumerator(q: &str) -> &str {
             q = rest.trim_start();
         }
     }
+    // `4 a) Beratung …`
+    if let Some((a, rest)) = q.split_once(' ') {
+        if a.len() <= 3 && a.chars().all(|c| c.is_ascii_digit()) {
+            if let Some((b, rest2)) = rest.split_once(' ') {
+                if b.ends_with(')') && b.chars().count() <= 3 {
+                    q = rest2.trim_start();
+                }
+            }
+        }
+    }
     if let Some((a, rest)) = q.split_once(' ') {
         let a_ok = (a.ends_with(')') || a.ends_with('.')) && a.chars().count() <= 4;
         if a_ok && !rest.is_empty() {
@@ -1541,7 +1560,7 @@ fn strip_enumerator(q: &str) -> &str {
             }
         }
     }
-    q
+    q.trim_start_matches(DASHES).trim_start()
 }
 
 /// Title of the agenda item called in `paras[k]` (`top_end` = byte offset after the number there).
@@ -1665,7 +1684,7 @@ fn collect_title(paras: &[&String], k: usize, rest: &str, strong: bool) -> Optio
         join_wrapped(&mut title, q);
     }
     let title = collapse_ws(&title);
-    let title = title.trim().trim_end_matches([',', ':', ';', '—', '–', '-']).trim();
+    let title = title.trim().trim_end_matches([',', ':', ';', '—', '–', '-', '\u{96}', '\u{97}']).trim();
     if title.chars().count() < 3 {
         return None;
     }
@@ -1779,6 +1798,14 @@ impl Assembler<'_> {
                 self.top_id = None;
                 self.question_time = is_question_time(&title);
                 self.top_title = Some(title);
+            } else if (self.question_time || self.top_title.as_deref().is_some_and(is_question_time))
+                && (p.contains("in die Aktuelle Stunde ein") || p.contains("eröffne die Aktuelle Stunde"))
+            {
+                // An Aktuelle Stunde after the Fragestunde is not covered by the Fragestunde's item.
+                changed = true;
+                self.top_id = None;
+                self.question_time = false;
+                self.top_title = Some("Aktuelle Stunde".to_string());
             } else if is_question_time(p)
                 && (p.contains("rufe") || p.contains("Tagesordnung") || p.contains("kommen") || p.chars().count() < 60)
             {
@@ -1933,7 +1960,7 @@ pub fn toc_titles(lines: &[String]) -> std::collections::HashMap<String, String>
                 join_wrapped(&mut t, q);
             }
             let t = collapse_ws(&t);
-            let t = t.trim().trim_end_matches([',', ':', ';', '—', '–', '-']).trim();
+            let t = t.trim().trim_end_matches([',', ':', ';', '—', '–', '-', '\u{96}', '\u{97}']).trim();
             if t.chars().count() >= 3 {
                 out.entry(id).or_insert_with(|| t.chars().take(TITLE_MAX).collect());
             }
@@ -2548,6 +2575,31 @@ Volker Kauder (CDU/CSU):\nRede.\n\n(Schluss: 14.00 Uhr)\n";
     }
 
     #[test]
+    fn titles_flow_into_speeches() {
+        let text = "Inhalt:\nTagesordnungspunkt 4:\nBericht der Bundesregierung\nMüller SPD 2401 A\n\n\
+Beginn: 13.00 Uhr\nPräsident Dr. Norbert Lammert:\nIch rufe den Tagesordnungspunkt 1 auf: Fragestunde\n— Drucksache 18/1 —\nIch rufe die Frage 1 auf.\n\n\
+Dr. Maria Böhmer, Staatsministerin im Auswärtigen\nAmt:\n\nAntwort.\n\n\
+Präsident Dr. Norbert Lammert:\nWir treten in die Aktuelle Stunde ein.\n\n\
+Volker Kauder (CDU/CSU):\nRede eins.\n\n\
+Präsident Dr. Norbert Lammert:\nWir kommen zu Tagesordnungspunkt 4.\n\n\
+Wolfgang Gehrcke (DIE LINKE):\nRede zwei.\n\n(Schluss: 14.00 Uhr)\n";
+        let p = parse_text_protocol(18, text, "18/53", "01.10.2014").unwrap().remove(0);
+        let v: Vec<(String, Option<&str>, Option<&str>)> = p
+            .speeches
+            .iter()
+            .map(|s| (s.main_text(), s.top_id.as_deref(), s.top_title.as_deref()))
+            .collect();
+        assert_eq!(
+            v,
+            vec![
+                ("Antwort.".to_string(), Some("Tagesordnungspunkt 1"), Some("Fragestunde")),
+                ("Rede eins.".to_string(), None, Some("Aktuelle Stunde")),
+                ("Rede zwei.".to_string(), Some("Tagesordnungspunkt 4"), Some("Bericht der Bundesregierung")),
+            ]
+        );
+    }
+
+    #[test]
     fn agenda_formulas() {
         assert_eq!(top_from_text("Ich rufe den Tagesordnungspunkt 36 auf:").as_deref(), Some("Tagesordnungspunkt 36"));
         assert_eq!(top_from_text("Ich rufe die Tagesordnungspunkte 1 a und 1 b auf:").as_deref(), Some("Tagesordnungspunkt 1"));
@@ -2650,6 +2702,18 @@ Volker Kauder (CDU/CSU):\nRede.\n\n(Schluss: 14.00 Uhr)\n";
         assert_eq!(
             title_of(&["Ich rufe den Tagesordnungspunkt 13 auf:2)", "Zweite und dritte Beratung des Entwurfs eines Gesetzes über Gerichtsverfahren – Drucksache 17/3802 –"]).as_deref(),
             Some("Zweite und dritte Beratung des Entwurfs eines Gesetzes über Gerichtsverfahren")
+        );
+        assert_eq!(
+            title_of(&["Ich rufe nun die Tagesordnungspunkte 4 a und 4 b auf: 4 a) Beratung der Unterrichtung durch die Bundesregierung Rahmenplan – Drucksache 14/3250 – Überweisungsvorschlag: Ausschuss"]).as_deref(),
+            Some("Beratung der Unterrichtung durch die Bundesregierung Rahmenplan")
+        );
+        assert_eq!(
+            title_of(&["Ich rufe den Tagesordnungspunkt 2 auf: Fragestunde \u{96} Drucksache 14/7032 \u{96} Die Frage 1 wird aufgerufen"]).as_deref(),
+            Some("Fragestunde")
+        );
+        assert_eq!(
+            title_of(&["Ich rufe den Tagesordnungspunkt 3 auf: Abgabe einer Erklärung der Bundesregierung Es liegt ein Entschließungsantrag vor"]).as_deref(),
+            Some("Abgabe einer Erklärung der Bundesregierung")
         );
         // the call is in the last sentence naming an item
         assert_eq!(top_call("Damit ist Punkt 5 erledigt. Ich rufe Punkt 6 der Tagesordnung auf:").map(|c| c.0).as_deref(), Some("Tagesordnungspunkt 6"));
