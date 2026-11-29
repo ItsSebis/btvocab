@@ -33,9 +33,9 @@ const MET_DE = {
     description: 'Fragezeichen je 1.000 Wörter – meist rhetorische Fragen.' },
   exclaim_rate: { label: 'Ausrufe je 1.000 Wörter', short: '!/1.000', hint: 'höher = mehr Ausrufe', group: 'Redestil',
     description: 'Ausrufezeichen je 1.000 Wörter. Die Zeichensetzung stammt von den Stenografen und gibt die Betonung im Vortrag wieder.' },
-  emo_negative: { label: 'Negative Emotionen je 1.000 Wörter', short: 'Negative Emotionen/1.000', hint: 'höher = mehr negative emotionen-Wörter', group: 'Emotionen (Wörterbuch ed8)',
+  emo_negative: { label: 'Negative Emotionen je 1.000 Wörter', short: 'Negative Emotionen/1.000', hint: 'höher = mehr negative Emotionswörter', group: 'Emotionen (Wörterbuch ed8)',
     description: 'Emotionswörter nach dem Wörterbuch ed8 (Widmann & Wich 2023) je 1.000 Wörter: Wörter für Ärger, Angst, Ekel und Traurigkeit (ein Wort zählt einmal, auch wenn es mehreren Emotionen zugeordnet ist). Verneinte Begriffe („keine Gefahr“) zählen nicht.' },
-  emo_positive: { label: 'Positive Emotionen je 1.000 Wörter', short: 'Positive Emotionen/1.000', hint: 'höher = mehr positive emotionen-Wörter', group: 'Emotionen (Wörterbuch ed8)',
+  emo_positive: { label: 'Positive Emotionen je 1.000 Wörter', short: 'Positive Emotionen/1.000', hint: 'höher = mehr positive Emotionswörter', group: 'Emotionen (Wörterbuch ed8)',
     description: 'Emotionswörter nach dem Wörterbuch ed8 (Widmann & Wich 2023) je 1.000 Wörter: Wörter für Freude, Begeisterung, Stolz und Hoffnung. Höflichkeitsformeln („Liebe Kolleginnen“, „Vielen Dank“) sind ausgenommen. Verneinte Begriffe („keine Gefahr“) zählen nicht.' },
   anger: { label: 'Ärger je 1.000 Wörter', short: 'Ärger/1.000', hint: 'höher = mehr Ärger-Wörter', group: 'Emotionen (Wörterbuch ed8)',
     description: 'Emotionswörter nach dem Wörterbuch ed8 (Widmann & Wich 2023) je 1.000 Wörter: z. B. „Skandal“, „absurd“, „Wut“, „Heuchelei“. Verneinte Begriffe („keine Gefahr“) zählen nicht.' },
@@ -513,9 +513,102 @@ async function pageMethod(v) {
   current = null;
 }
 
+/* ---------- page: Emotionen nach Thema ---------- */
+const MIN_CELL = 20; // party × topic cells with fewer speeches are left empty
+const MIN_COVERAGE = 0.5; // show results once half of the speeches have a topic
+async function pageTopics(v, params) {
+  let TE;
+  try { TE = await load('topic_emotion.json'); } catch { TE = null; }
+  const intro = [
+    h('h1', { text: 'Emotionen nach Thema' }),
+    h('p', { class: 'lede', text: 'Über Krieg, Migration oder Pflege wird emotionaler gesprochen als über Haushaltsrecht. Wer viel über aufgeladene Themen spricht, wirkt deshalb emotionaler – auch ohne emotionaleren Stil. Hier wird jede Rede mit dem Durchschnitt aller Reden zum selben Thema verglichen.' }),
+  ];
+  if (!TE) {
+    put(v, ...intro, h('p', { class: 'note', text: 'Die Tagesordnungspunkte werden gerade Themen zugeordnet; die Auswertung erscheint hier, sobald Ergebnisse vorliegen. Emotionswerte ohne Themenvergleich: ' }, h('a', { href: '#/metriken?m=emo_negative', text: 'Kennzahl „Negative Emotionen“' })));
+    current = null;
+    return;
+  }
+  const share = TE.coverage.speeches_labelled / Math.max(1, TE.coverage.speeches_total);
+  if (share < MIN_COVERAGE) {
+    put(v, ...intro, h('p', { class: 'note', text: `Die Tagesordnungspunkte werden gerade von einem Sprachmodell Themen zugeordnet: bisher ${fmt(TE.coverage.titles_labelled)} von ${fmt(TE.coverage.titles_total)} (${pct(share)} der Reden). Ergebnisse erscheinen hier ab ${pct(MIN_COVERAGE)} Abdeckung. Emotionswerte ohne Themenvergleich: ` }, h('a', { href: '#/metriken?m=emo_negative', text: 'Kennzahl „Negative Emotionen“' })));
+    current = null;
+    return;
+  }
+  const wps = Object.keys(TE.wps).map(Number).sort((a, b) => a - b);
+  const st = { wp: wps.includes(+params.get('wp')) ? +params.get('wp') : wps[wps.length - 1] };
+  const topicName = new Map(TE.topics.map(([c, n]) => [c, n]));
+  const cov = TE.coverage;
+  const content = h('div');
+  put(v, ...intro,
+    h('p', { class: 'note', text: `Themenzuordnung: ${fmt(cov.titles_labelled)} von ${fmt(cov.titles_total)} Tagesordnungspunkten (${pct(cov.speeches_labelled / Math.max(1, cov.speeches_total))} der Reden) wurden von einem Sprachmodell (${TE.model}) einem von 21 Politikfeldern des Comparative Agendas Project zugeordnet${cov.titles_labelled < cov.titles_total ? ' – die Zuordnung läuft noch, die Werte können sich ändern' : ''}. Tagesordnungspunkte ohne eigenes Thema (z. B. „Befragung der Bundesregierung“) fehlen. Nur Abgeordnete, Wahlperiode 18 an.` }),
+    h('div', { class: 'controls' }, radioChips('Wahlperiode', 'tewp', wps.map((w) => [w, `${w}.`]), st.wp, (x) => { st.wp = +x; writeParams('/emotionen', { wp: x }); build(); })),
+    content);
+  let draw = () => {};
+  function build() {
+    const W = TE.wps[st.wp];
+    const parties = sortParties(W.adjusted.map((a) => a.party));
+    const adjRows = (k, lab) => W.adjusted.filter((a) => a[k].n >= MIN_SPK).sort((a, b) => b[k].est - a[k].est).map((a) => ({
+      party: a.party, est: a[k].est, lo: a[k].lo, hi: a[k].hi, small: false, label: short(a.party),
+      aria: `${short(a.party)}: ${fmt(a[k].est, 2)} ${lab} je 1.000 Wörter gegenüber dem Themendurchschnitt, 95-%-KI ${range(a[k].lo, a[k].hi, 2)}`,
+      tip: () => [tipHead(`${a.party} · ${st.wp}. WP`), tipRow(color(a.party), (a[k].est >= 0 ? '+' : '') + fmt(a[k].est, 2), `${lab} je 1.000 Wörter ggü. Themendurchschnitt`),
+        tipNote(`95-%-KI ${range(a[k].lo, a[k].hi, 2)}`), tipNote(`${fmt(a.speeches)} Reden mit Thema · ${fmt(a[k].n)} Redende`)],
+    }));
+    const negRows = adjRows('neg', 'negative Emotionswörter'), posRows = adjRows('pos', 'positive Emotionswörter');
+    const sym = (rows) => { const m = Math.max(0.5, ...rows.flatMap((r) => [Math.abs(r.lo), Math.abs(r.hi)])); return [-m, m]; };
+    const negBox = h('div', { class: 'chart' }), posBox = h('div', { class: 'chart' }), hmBox = h('div', { class: 'chart hm' });
+    const level = new Map(W.topics.map(([t, n, neg, pos]) => [t, { n, neg, pos }]));
+    const cells = new Map(W.cells.map(([p, t, n, s, neg, pos]) => [`${p}|${t}`, { n, s, neg, pos }]));
+    const okCell = (p, t) => (cells.get(`${p}|${t}`)?.n || 0) >= MIN_CELL;
+    const topics = [...level.entries()].filter(([t, l]) => l.n >= 50 && parties.some((p) => okCell(p, t))).sort((a, b) => b[1].neg - a[1].neg).map(([t]) => t);
+    const hmParties = parties.filter((p) => topics.some((t) => okCell(p, t)));
+    const tname = (t) => topicName.get(t) || String(t);
+    const maxNeg = Math.max(...W.cells.filter((c) => c[2] >= MIN_CELL).map((c) => c[4]), 1);
+    put(content,
+      h('h2', { text: 'Negative Emotionen – im Vergleich zum selben Thema' }),
+      h('p', { class: 'sub', text: 'Abweichung vom Durchschnitt aller Reden zum selben Thema in derselben Wahlperiode, in Wörtern je 1.000. 0 = so emotional wie üblich bei diesen Themen. Mittelwert über Redende mit 95-%-Konfidenzintervall.' }),
+      negBox,
+      h('h2', { text: 'Positive Emotionen – im Vergleich zum selben Thema' }),
+      posBox,
+      h('h2', { text: 'Negative Emotionswörter nach Thema' }),
+      h('p', { class: 'sub', text: `Je 1.000 Wörter; Themen sortiert nach dem Durchschnitt aller Fraktionen (oben = emotionalste Debatten). Leere Felder: weniger als ${MIN_CELL} Reden.` }),
+      hmBox,
+      h('details', { class: 'tbl' }, h('summary', { text: 'Tabelle' }),
+        table(`Emotionen nach Thema, ${st.wp}. Wahlperiode`,
+          [{ label: 'Fraktion' }, { label: 'Negativ ggü. Thema', right: true }, { label: '95-%-KI', right: true }, { label: 'Positiv ggü. Thema', right: true }, { label: '95-%-KI', right: true }, { label: 'Anteil Reden zu den emotionalsten Themen', right: true }, { label: 'Reden', right: true }],
+          parties.map((p) => { const a = W.adjusted.find((x) => x.party === p);
+            return [p, fmt(a.neg.est, 2), range(a.neg.lo, a.neg.hi, 2), fmt(a.pos.est, 2), range(a.pos.lo, a.pos.hi, 2), a.hot_share == null ? '–' : pct(a.hot_share), fmt(a.speeches)]; })),
+        downloads('topic_emotion.csv')),
+      h('section', { class: 'box' },
+        h('h2', { text: 'Zur Einordnung' }),
+        h('ul', {},
+          h('li', { text: 'Die Emotionswerte stammen aus dem Wörterbuch ed8. Eine Stichprobe zeigt: Es zählt auch neutrale Wörter („Problem“, „Sicherheit“) und übersieht Ironie und Empörung ohne Gefühlswörter. Einzelne Reden misst es grob; im Mittel über Tausende Reden gleichen sich viele Fehler aus.' }),
+          h('li', { text: 'Die Themen hat ein Sprachmodell anhand der Titel der Tagesordnungspunkte zugeordnet; eine Stichprobe von 150 Titeln war zu rund 95 % richtig.' }),
+          h('li', { text: 'Regierung oder Opposition prägt den Ton stärker als die Partei: Wer regiert, stellt eigene Vorhaben vor; wer opponiert, kritisiert.' }))));
+    draw = () => {
+      dotPlot(negBox, { rows: negRows, domain: sym(negRows), dec: 2, aria: `Negative Emotionswörter gegenüber dem Themendurchschnitt, ${st.wp}. Wahlperiode` });
+      dotPlot(posBox, { rows: posRows, domain: sym(posRows), dec: 2, aria: `Positive Emotionswörter gegenüber dem Themendurchschnitt, ${st.wp}. Wahlperiode` });
+      heatmap(hmBox, {
+        rows: topics.map(tname), cols: hmParties, max: maxNeg,
+        aria: `Negative Emotionswörter je 1.000 nach Thema (Zeilen) und Fraktion (Spalten), ${st.wp}. Wahlperiode`,
+        get: (rowName, p) => {
+          const t = topics.find((x) => tname(x) === rowName), c = cells.get(`${p}|${t}`);
+          if (!c || c.n < MIN_CELL) return { v: null };
+          const l = level.get(t);
+          return { v: c.neg, aria: `${rowName}, ${short(p)}: ${fmt(c.neg, 1)} negative Emotionswörter je 1.000 (Themendurchschnitt ${fmt(l.neg, 1)}), ${fmt(c.n)} Reden`,
+            tip: () => [tipHead(`${rowName} · ${short(p)}`), tipRow(color(p), fmt(c.neg, 1), 'negative Emotionswörter je 1.000'), tipNote(`Themendurchschnitt ${fmt(l.neg, 1)}`), tipNote(`${fmt(c.n)} Reden · ${fmt(c.s)} Redende`)] };
+        },
+      });
+    };
+    draw();
+  }
+  build();
+  current = { redraw: () => draw() };
+}
+
 /* ---------- shell ---------- */
 const PAGES = {
   '/': [pageOverview, 'Überblick'], '/metriken': [pageMetrics, 'Wortschatz & Stil'], '/woerter': [pageWords, 'Typische Wörter'],
+  '/emotionen': [pageTopics, 'Emotionen'],
   '/interaktion': [pageInteraction, 'Zwischenrufe & Beifall'], '/methode': [pageMethod, 'Methode'],
 };
 let lastPath = null;

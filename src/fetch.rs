@@ -143,10 +143,16 @@ pub fn fetch_archives(data_dir: &Path, wps: &[u16], force: bool) -> Result<()> {
 
 /// Current UTC time as ISO 8601 (no chrono dependency).
 pub fn now_iso() -> String {
+    now_iso_after(0)
+}
+
+/// UTC timestamp `secs` seconds from now (ISO 8601).
+pub fn now_iso_after(secs: u64) -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
-        .unwrap_or(0) as i64;
+        .unwrap_or(0) as i64
+        + secs as i64;
     let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
     // Civil-from-days (Howard Hinnant).
     let z = days + 719_468;

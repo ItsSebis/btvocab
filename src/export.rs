@@ -249,5 +249,18 @@ pub fn export(conn: &Connection, out: &Path, o: &ExportOptions) -> Result<()> {
                 "unclassified_share": it.events_other as f64 / it.events_total.max(1) as f64}),
     )?;
     interactions::write_csv(&dir.join("interactions.csv"), &it)?;
+
+    // topic_emotion.json — only once agenda topics have been labelled (`btvocab llm topics`).
+    let model = crate::llm::default_model();
+    let te_wps: Vec<u16> = o.wahlperioden.iter().copied().filter(|w| *w >= 18).collect();
+    let te = crate::llmjobs::topic_emotion(conn, &model, &te_wps, o.bootstrap_iters)?;
+    let (tj, tc) = (dir.join("topic_emotion.json"), dir.join("topic_emotion.csv"));
+    if te.titles_labelled > 0 && !te_wps.is_empty() {
+        write_json(&tj, &crate::llmjobs::to_json(&te))?;
+        crate::llmjobs::write_csv(&tc, &te)?;
+    } else {
+        let _ = std::fs::remove_file(&tj);
+        let _ = std::fs::remove_file(&tc);
+    }
     Ok(())
 }

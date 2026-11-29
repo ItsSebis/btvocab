@@ -188,7 +188,12 @@ export function heatmap(box, { rows, cols, get, max, aria }) {
     const y = head + ch * i;
     svg.append(s('text', { class: 'lbl', x: rl - 10, y: y + ch / 2 + 4.5, 'text-anchor': 'end', text: short(rp) }));
     cols.forEach((cp, j) => {
-      const x = rl + cw * j, d = get(rp, cp), b = binOf(d.v, max);
+      const x = rl + cw * j, d = get(rp, cp);
+      if (d.v == null) { // no data: empty cell
+        svg.append(s('rect', { class: 'c', x: x + 1, y: y + 1, width: cw - 2, height: ch - 2, rx: 2, style: { fill: 'var(--surface-alt)' } }));
+        return;
+      }
+      const b = binOf(d.v, max);
       const label = d.v < 10 ? fmt(d.v, 1) : fmt(d.v, 0);
       const fs = cw < 34 ? 10.5 : 12;
       const g = s('g', { class: 'cell', tabindex: 0, role: 'img', 'aria-label': d.aria },

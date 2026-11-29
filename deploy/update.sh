@@ -16,6 +16,11 @@ BIN=./target/release/btvocab
 log "fetch";  "$BIN" fetch --wahlperiode "$WPS"
 log "parse";  "$BIN" parse
 log "parse archives"; "$BIN" fetch --archive --wahlperiode "$TEXT_WPS"; "$BIN" parse --archive --wahlperiode "$TEXT_WPS"
+# LLM labelling of new agenda items runs as its own long-lived service (slow free model);
+# start it if a key is configured (no-op while it is already running; skipped if not installed).
+if [[ -s data/openrouter_api_key.txt || -n "${OPENROUTER_API_KEY:-}" ]]; then
+  systemctl --user start --no-block btvocab-llm.service 2>/dev/null || log "btvocab-llm.service not installed — skipping LLM labelling"
+fi
 log "export + assemble site"; BTVOCAB_WPS="$SITE_WPS" deploy/build-site.sh
 
 # Content hash of the site, ignoring the generation timestamp in meta.json.

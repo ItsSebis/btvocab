@@ -59,7 +59,16 @@ Global option: `--data-dir <DIR>` (default `data`).
 | `words` | Distinctive words per party (log-odds vs. other parties) | `--wahlperiode` (20-21), `--out`, `--top` (100), `--show` (20), `--min-count` (50), `--prior-scale` (10000), `--min-tokens` (50), `--exclude-government` |
 | `interactions` | Party × party applause / heckle / laughter matrices (per 100 speeches of the speaker's party) | `--wahlperiode` (20-21), `--out`, `--show` (applause,heckle), `--min-speeches` (100) |
 | `report` | Self-contained HTML report (dot plots with CIs, summary table, distinctive words, heatmaps) | `--out`, `--wahlperiode` (20-21), `--exclude-government` |
-| `fetch`, `parse` | Stubs (Phase 1) | — |
+| `export` | Website data (JSON + CSV) into `build/site/data` | `--out`, `--wahlperiode` (1-21), `--bootstrap` |
+| `llm topics` / `llm emotions` / `llm run` | LLM labelling via OpenRouter (agenda titles → policy topics; emotion validation sample). Slow but unattended: waits through rate limits, resumes, retries | `--model` (free `nvidia/nemotron-3-ultra-550b-a55b:free`), `--limit`, `--min-interval` (4 s), `--reasoning` (low) |
+| `llm compare` | Label the same items with another model; agreement (Cohen's κ) with the default model and the ed8 dictionary; cost and duration estimates for both | `--task topics\|emotions`, `--model <other>`, `--n` (200), `--no-run` |
+| `llm cost` / `llm status` | Cost/duration estimate for a model (full job + monthly updates, from measured tokens and live OpenRouter prices); progress per task and model | `--model`, `--task` |
+| `topic-emotion` | ed8 emotion rates per party relative to the average speech on the same topic | `--wahlperiode` (18-21), `--model` |
+
+**LLM setup:** put an OpenRouter key into `data/openrouter_api_key.txt` (or `OPENROUTER_API_KEY`). The free
+default model needs a key too; free models allow 20 requests/min and 50 requests/day (1,000/day once
+≥ $10 of credits were bought). For unattended runs install `deploy/systemd/btvocab-llm.service`
+(`deploy/update.sh` starts it after each update when a key is present).
 
 ## Methodology (current)
 

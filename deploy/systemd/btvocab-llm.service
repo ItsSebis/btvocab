@@ -1,0 +1,13 @@
+[Unit]
+Description=btvocab: LLM labelling via OpenRouter (agenda topics, emotion sample) — slow, resumable
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/projects/btvocab
+# Labels only what is still missing; waits through rate limits (free models: hours per day).
+ExecStart=%h/projects/btvocab/target/release/btvocab llm run
+Restart=on-failure
+RestartSec=900
+Nice=15

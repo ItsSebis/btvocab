@@ -10,6 +10,8 @@ mod emotion;
 mod export;
 mod fetch;
 mod interactions;
+mod llm;
+mod llmjobs;
 mod metrics;
 mod oldtext;
 mod parse;
@@ -159,6 +161,31 @@ enum Command {
         #[arg(long, default_value_t = 100)]
         min_speeches: u64,
     },
+    /// LLM labelling via OpenRouter (default: free NVIDIA Nemotron 3 Ultra). Slow but unattended:
+    /// waits through rate limits and resumes where it stopped. Key: OPENROUTER_API_KEY or
+    /// <data-dir>/openrouter_api_key.txt.
+    Llm {
+        #[command(subcommand)]
+        cmd: LlmCmd,
+        /// Model for labelling (OpenRouter id). Default: BTVOCAB_LLM_MODEL or the free Nemotron 3 Ultra.
+        #[arg(long, global = true)]
+        model: Option<String>,
+        /// Minimum seconds between requests.
+        #[arg(long, global = true, default_value_t = 4.0)]
+        min_interval: f64,
+        /// Reasoning effort for reasoning models ("none" to omit the parameter).
+        #[arg(long, global = true, default_value = "low")]
+        reasoning: String,
+    },
+    /// Emotion by topic: ed8 emotion rates per party relative to the average speech on the same
+    /// agenda topic (needs `llm topics`). Writes <data-dir>/topic_emotion.csv.
+    TopicEmotion {
+        #[arg(long, default_value = "18-21")]
+        wahlperiode: String,
+        /// Topic labels of this model. Default: the default LLM model.
+        #[arg(long)]
+        model: Option<String>,
+    },
     /// Export website data (JSON + CSV downloads) into <out>/data for the web frontend.
     Export {
         /// Output directory (the site root; data goes to <out>/data).
@@ -191,6 +218,60 @@ enum Command {
         #[arg(long, default_value_t = 18)]
         min_wahlperiode: u16,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum LlmCmd {
+    /// Classify agenda-item titles (WP 18+) into CAP policy topics.
+    Topics {
+        /// Stop after labelling this many titles in this run.
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+    /// Label the emotion validation sample (built on first use).
+    Emotions {
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Sample size when the sample is built (stratified by WP × party).
+        #[arg(long, default_value_t = 2000)]
+        sample_size: usize,
+    },
+    /// Topics, then emotions — the long unattended job.
+    Run,
+    /// Quality check: label the same items with another model and report agreement with the
+    /// default model (and, for emotions, with the ed8 dictionary).
+    Compare {
+        /// topics | emotions
+        #[arg(long)]
+        task: String,
+        /// Reference model (default: the default model).
+        #[arg(long)]
+        base: Option<String>,
+        /// Number of items (taken from those the reference model has labelled).
+        #[arg(long, default_value_t = 200)]
+        n: usize,
+        /// Only print the comparison from stored labels; no API calls.
+        #[arg(long)]
+        no_run: bool,
+    },
+    /// Progress per task and model.
+    Status,
+    /// Cost and duration estimates for --model (full job and monthly updates), from measured usage.
+    Cost {
+        #[arg(long, default_value = "topics,emotions")]
+        task: String,
+    },
+}
+
+fn llm_client(data_dir: &std::path::Path, min_interval: f64, reasoning: &str) -> Result<llm::Client> {
+    llm::Client::new(
+        data_dir,
+        llm::Config {
+            min_interval: std::time::Duration::from_secs_f64(min_interval.max(0.0)),
+            reasoning_effort: (reasoning != "none").then(|| reasoning.to_string()),
+            ..Default::default()
+        },
+    )
 }
 
 fn main() -> Result<()> {
@@ -318,6 +399,73 @@ fn main() -> Result<()> {
             let out = out.unwrap_or_else(|| cli.data_dir.join("distinctive_words.csv"));
             words::write_csv(&out, &res, &wo)?;
             words::print(&res, &wo, show, 20_000);
+            eprintln!("\nwritten to {}", out.display());
+            Ok(())
+        }
+        Command::Llm { cmd, model, min_interval, reasoning } => {
+            let mut conn = db::open(&db::db_path(&cli.data_dir))?;
+            conn.execute_batch(llmjobs::SCHEMA)?;
+            let model = model.unwrap_or_else(llm::default_model);
+            use llmjobs::{RunOptions, Task};
+            let run_task = |conn: &mut rusqlite::Connection, task: Task, limit: Option<usize>, sample: usize| -> Result<()> {
+                if task == Task::Emotion {
+                    analyze::compute(conn)?;
+                    llmjobs::ensure_emotion_sample(conn, sample)?;
+                }
+                let items = match task {
+                    Task::Topic => llmjobs::topic_items(conn)?,
+                    Task::Emotion => llmjobs::emotion_items(conn)?,
+                };
+                let mut client = llm_client(&cli.data_dir, min_interval, &reasoning)?;
+                let (n, left) = llmjobs::run(conn, &mut client, task, &items, &RunOptions { model: model.clone(), limit, only: None })?;
+                eprintln!("{}: labelled {n} in this run, {left} not yet labelled", task.name());
+                Ok(())
+            };
+            match cmd {
+                LlmCmd::Topics { limit } => run_task(&mut conn, Task::Topic, limit, 0),
+                LlmCmd::Emotions { limit, sample_size } => run_task(&mut conn, Task::Emotion, limit, sample_size),
+                LlmCmd::Run => {
+                    run_task(&mut conn, Task::Topic, None, 0)?;
+                    run_task(&mut conn, Task::Emotion, None, 2000)
+                }
+                LlmCmd::Compare { task, base, n, no_run } => {
+                    let task = Task::parse(&task)?;
+                    let base = base.unwrap_or_else(llm::default_model);
+                    if base == model {
+                        anyhow::bail!("pass the model to compare with --model (reference: {base})");
+                    }
+                    let ids = llmjobs::compare_ids(&conn, task, &base, n)?;
+                    if ids.is_empty() {
+                        anyhow::bail!("the reference model {base} has no {} labels yet — run `btvocab llm {}` first", task.name(), task.name());
+                    }
+                    if !no_run {
+                        let items = match task {
+                            Task::Topic => llmjobs::topic_items(&conn)?,
+                            Task::Emotion => llmjobs::emotion_items(&conn)?,
+                        };
+                        let mut client = llm_client(&cli.data_dir, min_interval, &reasoning)?;
+                        llmjobs::run(&mut conn, &mut client, task, &items, &RunOptions { model: model.clone(), limit: None, only: Some(ids.clone()) })?;
+                    }
+                    llmjobs::report_compare(&conn, task, &base, &model, &ids)?;
+                    llmjobs::print_costs(&conn, task, &[base.as_str(), model.as_str()])
+                }
+                LlmCmd::Cost { task } => {
+                    for t in task.split(',') {
+                        llmjobs::print_costs(&conn, Task::parse(t.trim())?, &[model.as_str()])?;
+                    }
+                    Ok(())
+                }
+                LlmCmd::Status => llmjobs::print_status(&conn),
+            }
+        }
+        Command::TopicEmotion { wahlperiode, model } => {
+            let mut conn = db::open(&db::db_path(&cli.data_dir))?;
+            analyze::compute(&mut conn)?;
+            let model = model.unwrap_or_else(llm::default_model);
+            let te = llmjobs::topic_emotion(&conn, &model, &parse_wp_list(&wahlperiode)?, 1000)?;
+            let out = cli.data_dir.join("topic_emotion.csv");
+            llmjobs::write_csv(&out, &te)?;
+            llmjobs::print_summary(&te);
             eprintln!("\nwritten to {}", out.display());
             Ok(())
         }
