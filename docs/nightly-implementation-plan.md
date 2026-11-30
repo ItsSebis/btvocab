@@ -237,6 +237,19 @@ their thread pool. Results go into the same tables in the same row format.
   claim drops by 25 % or more.
 - Also test sorting the sample so numeric claims come first, within each stratum (the order stays
   random within each group).
+- **Result 2026-11-30, decided from existing data, no A/B run (≈ $0.04 for one probe):**
+  - Turns of the 280 one-claim-per-call checks v5–v9 (haiku): ≤ 6: 11 % of calls / 6 % of cost;
+    7–9: 41 / 32 %; 10–12: 30 / 34 %; 13–16: 12.5 / 18 %; > 16: 5 / 10 %. Even a cap at 12 that
+    kept every result could save only the part above turn 12 ≈ 6 % of the cost (criterion ≥ 25 %).
+    Long checks are not worse (evidence 73–79 % vs 79 % for 10–12 turns), so a cap would cut off
+    the useful hard cases. A cap at 9 would save ≤ 20 % but the 7–9 bucket already has less
+    evidence (76 %) and ≤ 6 turns much less (65 %).
+  - `claude -p --max-turns 2` with WebSearch and a JSON schema still ran 5 turns and returned
+    `success`: the flag is no reliable hard cap with structured output anyway.
+  - Numeric first: on the 147 alpha checks (v5) numeric claims are not better value — shown after
+    the gates 30 % vs 34 %, $0.205 vs $0.186 per shown claim, "nicht prüfbar" 22 % vs 15 %.
+    Sorting would only bias the sample. Rejected.
+  - **Decision: no depth cap, no numeric-first order.** The check stays as it is.
 
 ## 2. Order and dependencies
 
