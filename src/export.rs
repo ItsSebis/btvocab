@@ -166,6 +166,16 @@ pub fn export(conn: &Connection, out: &Path, o: &ExportOptions) -> Result<()> {
         [],
         |r| r.get(0),
     )?;
+    // Governing parties per WP (dates of the first and last session in the data).
+    let mut government = serde_json::Map::new();
+    for c in &cov {
+        let (Some(f), Some(l)) = (c["first_date"].as_str(), c["last_date"].as_str()) else { continue };
+        let spells: Vec<Value> = interactions::government(f, l)
+            .into_iter()
+            .map(|g| json!({"party": g.party, "from": g.from, "to": g.to, "share": (g.share * 1000.0).round() / 1000.0}))
+            .collect();
+        government.insert(c["wp"].to_string(), Value::Array(spells));
+    }
     write_json(
         &dir.join("meta.json"),
         &json!({
@@ -174,6 +184,7 @@ pub fn export(conn: &Connection, out: &Path, o: &ExportOptions) -> Result<()> {
             "coverage": cov,
             "comments": comments,
             "party_order": PARTY_ORDER,
+            "government": government,
             "population": {"min_tokens": base.min_tokens, "bootstrap_iters": base.bootstrap_iters, "ci_level": 0.95},
             "sources": [
                 {"name": "Deutscher Bundestag — Plenarprotokolle (XML)", "url": "https://www.bundestag.de/services/opendata", "note": "Amtliche Werke (§ 5 UrhG)"},

@@ -18,7 +18,9 @@ function truncate(t, max, size) {
  */
 export function dotPlot(box, { rows, domain, dec, aria }) {
   const W = widthOf(box);
-  const lw = Math.min(Math.max(...rows.map((r) => textW(r.label, 13.5))) + 14, W * 0.4);
+  // r.tag: short role tag ("Reg.") drawn in secondary ink left of the label.
+  const tagW = (r) => (r.tag ? textW(r.tag, 11) + 8 : 0);
+  const lw = Math.min(Math.max(...rows.map((r) => textW(r.label, 13.5) + tagW(r))) + 14, W * 0.4);
   const vw = Math.max(...rows.map((r) => textW(fmt(r.est, dec), 12.5))) + 14;
   const x0 = lw, x1 = W - vw, rowH = 30, top = 4;
   const H = top + rows.length * rowH + 26;
@@ -35,7 +37,8 @@ export function dotPlot(box, { rows, domain, dec, aria }) {
     const y = top + i * rowH + rowH / 2, c = color(r.party);
     const g = s('g', { class: 'mark', tabindex: 0, role: 'img', 'aria-label': r.aria },
       s('rect', { class: 'hit', x: 0, y: y - rowH / 2, width: W, height: rowH, rx: 4 }),
-      s('text', { class: 'lbl', x: lw - 12, y: y + 4.5, 'text-anchor': 'end', text: truncate(r.label, lw - 14, 13.5) }),
+      s('text', { class: 'lbl', x: lw - 12, y: y + 4.5, 'text-anchor': 'end', text: truncate(r.label, lw - 14 - tagW(r), 13.5) }),
+      r.tag ? s('text', { class: 'tag', x: lw - 12 - Math.min(textW(r.label, 13.5), lw - 14 - tagW(r)) - 6, y: y + 4, 'text-anchor': 'end', text: r.tag }) : null,
       s('line', { x1: X(r.lo), x2: X(r.hi), y1: y, y2: y, 'stroke-width': 2, 'stroke-linecap': 'round', style: { stroke: c } }),
       r.small
         ? s('circle', { cx: X(r.est), cy: y, r: 4.5, 'stroke-width': 2, style: { fill: 'var(--surface)', stroke: c } })

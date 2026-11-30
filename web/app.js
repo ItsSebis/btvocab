@@ -80,6 +80,34 @@ const metrics = () => SUM.metrics.map((m) => ({ ...m, ...(MET_DE[m.key] || {}) }
 const metricBy = (k) => metrics().find((m) => m.key === k) || metrics()[0];
 const allWps = () => [...new Set([...META.coverage.map((c) => c.wp), ...Object.values(SUM.populations).flat().map((g) => g.wp)])].sort((a, b) => a - b);
 const cov = (wp) => META.coverage.find((c) => c.wp === wp);
+
+/* ---------- government / opposition per Wahlperiode (meta.government, from config/coalitions.csv) ---------- */
+// Shares below MIN_GOV_SHARE are caretaker weeks at the start of a term (geschäftsführende Regierung).
+const MIN_GOV_SHARE = 0.1, FULL_GOV_SHARE = 0.9;
+const mmYYYY = (d) => `${d.slice(5, 7)}/${d.slice(0, 4)}`;
+const dmY = (d) => d.split('-').reverse().join('.');
+function roleOf(party, wp) {
+  const sp = ((META.government || {})[wp] || []).find((g) => g.party === party);
+  if (!sp || sp.share < MIN_GOV_SHARE) return { kind: 'opp', tag: null, label: 'Opposition', detail: 'Opposition' };
+  const when = `${dmY(sp.from)}–${dmY(sp.to)}`;
+  if (sp.share >= FULL_GOV_SHARE) return { kind: 'gov', tag: 'Reg.', label: 'Regierung', detail: `Regierungsfraktion (${when})` };
+  const c = cov(wp), later = c && sp.from > c.first_date, earlier = c && sp.to < c.last_date;
+  const span = later && earlier ? `${mmYYYY(sp.from)}–${mmYYYY(sp.to)}` : later ? `ab ${mmYYYY(sp.from)}` : `bis ${mmYYYY(sp.to)}`;
+  return { kind: 'part', tag: 'Reg.*', label: `Regierung ${span}`, span, detail: `Regierungsfraktion ${span} (${when}), sonst Opposition` };
+}
+const roleText = (party, wp) => (party === 'fraktionslos' ? '–' : roleOf(party, wp).label);
+/** "Regierung: SPD, Grüne, FDP (bis 11/2024) · Opposition: Union, AfD, Linke" for the parties shown. */
+function govLine(wp, parties) {
+  const gov = [], opp = [];
+  for (const p of sortParties([...new Set(parties)].filter((x) => x !== 'fraktionslos'))) {
+    const r = roleOf(p, wp);
+    if (r.kind === 'opp') opp.push(short(p)); else gov.push(r.kind === 'part' ? `${short(p)} (${r.span})` : short(p));
+  }
+  return h('p', { class: 'gov-line' },
+    h('span', { class: 'badge gov', text: 'Regierung' }), ' ', gov.join(', ') || '–', h('span', { class: 'sep', text: ' · ' }),
+    h('span', { class: 'badge', text: 'Opposition' }), ' ', opp.join(', ') || '–');
+}
+const roleBadge = (party, wp) => { const r = roleOf(party, wp); return r.tag ? h('small', { class: 'badge gov', title: r.detail, text: r.tag }) : null; };
 const years = (wp) => { const c = cov(wp); return c ? `${c.first_date.slice(0, 4)}–${c.last_date.slice(0, 4)}` : ''; };
 const downloads = (...files) => h('p', { class: 'downloads' }, 'CSV herunterladen:', files.map((f) => h('a', { href: 'data/' + f, download: f, text: f })));
 
@@ -145,6 +173,7 @@ function groupTip(g, met) {
     tipRow(color(g.party), fmt(v.est, d), met.short),
     tipNote(`95-%-KI ${range(v.lo, v.hi, d)}`),
     tipNote(`${fmt(g.speakers)} Redende · ${fmt(g.speeches)} Reden`),
+    g.party !== 'fraktionslos' ? tipNote(roleOf(g.party, g.wp).detail) : null,
     g.gov_share > 0 ? tipNote(`${pct(g.gov_share)} der Reden von Regierungsmitgliedern`) : null,
     unsure(g) ? tipNote(g.speakers < MIN_SPK ? 'Weniger als 5 Redende – sehr unsicher' : 'Sammelwert fraktionsloser Abgeordneter – sehr unsicher') : null,
   ].filter(Boolean);
@@ -154,7 +183,7 @@ function dotRows(gs, met) {
   return gs.filter((g) => g.m[met.key]).sort((a, b) => b.m[met.key].est - a.m[met.key].est).map((g) => {
     const v = g.m[met.key], small = unsure(g);
     return {
-      party: g.party, est: v.est, lo: v.lo, hi: v.hi, small,
+      party: g.party, est: v.est, lo: v.lo, hi: v.hi, small, tag: g.party === 'fraktionslos' ? null : roleOf(g.party, g.wp).tag,
       label: short(g.party) + (small ? ` (n = ${g.speakers})` : ''),
       aria: `${short(g.party)}: ${fmt(v.est, d)}, 95-%-KI ${range(v.lo, v.hi, d)}, ${fmt(g.speakers)} Redende` + (small ? ', sehr unsicher' : ''),
       tip: groupTip(g, met),
@@ -185,7 +214,8 @@ function drawTrend(box, wps, series, met) {
   trendChart(box, {
     wps, series, aria: `${met.label} nach Wahlperiode, eine Linie je Fraktion mit 95-%-Konfidenzband`,
     colTip: (i) => [tipHead(`${wps[i]}. Wahlperiode · ${met.short}`),
-      ...at(i).map((p) => tipRow(color(p.g.party), fmt(p.est, d), `${short(p.g.party)} (${range(p.lo, p.hi, d)})${p.small ? ' · sehr unsicher' : ''}`))],
+      ...at(i).map((p) => tipRow(color(p.g.party), fmt(p.est, d), `${short(p.g.party)}${roleOf(p.g.party, p.g.wp).tag ? ' · ' + roleOf(p.g.party, p.g.wp).tag : ''} (${range(p.lo, p.hi, d)})${p.small ? ' · sehr unsicher' : ''}`)),
+      tipNote('Reg. = Regierungsfraktion, * = nur zeitweise')],
     colAria: (i) => `${wps[i]}. Wahlperiode: ` + at(i).map((p) => `${short(p.g.party)} ${fmt(p.est, d)}`).join(', '),
   });
 }
@@ -240,6 +270,7 @@ async function pageOverview(v) {
     h('ul', { class: 'insights' }, insightFor(gsLatest, mk, latest), read ? insightFor(gsLatest, read, latest) : null, govInsight(gsLatest, latest)),
     h('h2', { text: `${mk.label} in der ${latest}. Wahlperiode` }),
     h('p', { class: 'sub', text: `Mittelwert der Redenden je Fraktion mit 95-%-Konfidenzintervall; alle Reden; nur Fraktionen mit mindestens ${MIN_SPK} Redenden, ohne Fraktionslose. ${mk.hint ? mk.hint[0].toUpperCase() + mk.hint.slice(1) + '.' : ''}` }),
+    govLine(latest, gsLatest.filter((g) => !unsure(g)).map((g) => g.party)),
     dotBox,
     h('h2', { text: `${mk.label} im Verlauf` }),
     h('p', { class: 'sub', text: 'Je Wahlperiode; die helle Fläche zeigt das 95-%-Konfidenzintervall. Lücken: Fraktion in dieser Wahlperiode nicht vertreten.' }),
@@ -326,7 +357,7 @@ async function pageMetrics(v, params) {
       h('h2', { text: 'Nach Wahlperiode' }),
       h('p', { class: 'sub', text: `${POPS[st.pop] || st.pop}${st.pop === 'mps' ? ' (ohne Reden von Regierungsmitgliedern)' : ''}. Sortiert nach Wert; alle Felder teilen dieselbe Achse. Rechts der Mittelwert.` }),
       h('div', { class: 'multiples' }, panels.map((p) => h('div', { class: 'panel' },
-        h('h3', {}, `${p.wp}. Wahlperiode`, h('small', { text: years(p.wp) })), p.box))),
+        h('h3', {}, `${p.wp}. Wahlperiode`, h('small', { text: years(p.wp) })), govLine(p.wp, p.gs.map((g) => g.party)), p.box))),
       anySmall ? h('p', { class: 'note', text: `Hohle Punkte: weniger als ${MIN_SPK} Redende oder Fraktionslose (keine politische Gruppe) – sehr unsicher, nicht vergleichbar.` }) : null,
       h('h2', { text: 'Verlauf' }),
       h('p', { class: 'sub', text: `Eine Linie je Fraktion, helle Fläche = 95-%-Konfidenzintervall. Lücken: Fraktion in dieser Wahlperiode nicht vertreten.${allSeries.length > series.length ? ` Fraktionen, die in weniger als ${LONG_RUN} der gewählten Wahlperioden vertreten waren, sind nur oben und in der Tabelle zu sehen.` : ''}` }),
@@ -334,10 +365,10 @@ async function pageMetrics(v, params) {
       trendBox,
       h('details', { class: 'tbl' }, h('summary', { text: 'Tabelle mit allen Werten' }),
         table(`${met.label} – ${POPS[st.pop] || st.pop}`,
-          [{ label: 'WP' }, { label: 'Fraktion' }, { label: 'Wert', right: true }, { label: '95-%-KI', right: true }, { label: 'Redende', right: true }, { label: 'Reden', right: true }, { label: 'Mittlere Länge (Wörter)', right: true }, { label: 'Regierungsanteil', right: true }],
+          [{ label: 'WP' }, { label: 'Fraktion' }, { label: 'Rolle' }, { label: 'Wert', right: true }, { label: '95-%-KI', right: true }, { label: 'Redende', right: true }, { label: 'Reden', right: true }, { label: 'Mittlere Länge (Wörter)', right: true }, { label: 'Regierungsanteil', right: true }],
           sel.slice().reverse().flatMap((wp) => sortParties(gs.filter((g) => g.wp === wp).map((g) => g.party)).map((p) => {
             const g = gs.find((x) => x.wp === wp && x.party === p), m = g.m[met.key];
-            return [`${wp}.`, g.party + (unsure(g) ? ' (sehr unsicher)' : ''), fmt(m.est, met.decimals), range(m.lo, m.hi, met.decimals), fmt(g.speakers), fmt(g.speeches), fmt(g.median_tokens), pct(g.gov_share)];
+            return [`${wp}.`, g.party + (unsure(g) ? ' (sehr unsicher)' : ''), roleText(g.party, wp), fmt(m.est, met.decimals), range(m.lo, m.hi, met.decimals), fmt(g.speakers), fmt(g.speeches), fmt(g.median_tokens), pct(g.gov_share)];
           }))),
         downloads('summary.csv', 'summary_mps.csv')));
     draw = () => {
@@ -371,7 +402,7 @@ async function pageWords(v, params) {
     writeParams('/woerter', { wp: st.wp, p: st.p, n: st.n === 20 ? null : st.n });
     put(ctl, 
       radioChips('Wahlperiode', 'wp', wps.map((w) => [w, `${w}.`]), st.wp, (x) => { st.wp = +x; build(); }),
-      radioChips('Fraktion', 'party', parties.map((p) => [p, short(p)]), st.p, (x) => { st.p = x; build(); }, color),
+      radioChips('Fraktion', 'party', parties.map((p) => [p, [short(p), roleBadge(p, st.wp)]]), st.p, (x) => { st.p = x; build(); }, color),
       selectCtl('Anzahl', [[10, '10 Wörter'], [20, '20 Wörter'], [40, '40 Wörter']], st.n, (x) => { st.n = +x; build(); }));
     const d = byP[st.p], idx = Object.fromEntries(W.fields.map((f, i) => [f, i]));
     const row = (r) => ({ word: r[idx.word], z: r[idx.zeta], cp: r[idx.count_party], cr: r[idx.count_rest] });
@@ -386,6 +417,7 @@ async function pageWords(v, params) {
     const b1 = h('div', { class: 'chart' }), b2 = h('div', { class: 'chart' });
     put(content, 
       h('h2', { text: `${name} in der ${st.wp}. Wahlperiode` }),
+      govLine(st.wp, parties),
       h('p', { class: 'sub', text: `${fmt(d.tokens)} Wörter in Reden der Fraktion. Balkenlänge = Betrag des z-Werts; Häufigkeiten im Tooltip und in der Tabelle.` }),
       h('div', { class: 'two-col' },
         h('div', {}, h('h3', { text: 'Häufiger als bei anderen' }), b1),
@@ -451,6 +483,7 @@ async function pageInteraction(v, params) {
     const step = (i) => fmt(((i / 8) ** 2) * max, max < 10 ? 1 : 0);
     put(content, 
       h('h2', { text: `${kl} in der ${st.wp}. Wahlperiode` }),
+      govLine(st.wp, parties),
       h('p', { class: 'sub', text: 'Zeile: Fraktion, die reagiert. Spalte: Fraktion der redenden Person. Wert: Ereignisse je 100 Reden der Spaltenfraktion.' }),
       h('div', { class: 'ramp', 'aria-hidden': 'true' }, h('span', { text: step(0) }),
         h('span', { class: 'bins' }, [0, 1, 2, 3, 4, 5, 6, 7].map((i) => h('i', { style: { background: `var(--seq-${i})` } }))),
@@ -494,6 +527,8 @@ async function pageMethod(v) {
         h('li', { text: 'Export als JSON und CSV; diese Seite erzeugt alle Diagramme direkt im Browser aus diesen Dateien.' })),
       h('h2', { text: 'Kennzahlen' }),
       h('dl', {}, mets.map((m) => [h('dt', {}, h('b', { text: m.label })), h('dd', { text: m.description })])),
+      h('h2', { text: 'Regierung und Opposition' }),
+      h('p', { text: 'Für jede Wahlperiode ist markiert, welche Fraktionen die Bundesregierung trugen („Reg.“). Wechselte die Koalition während der Wahlperiode, steht ein Stern („Reg.*“) und der Zeitraum, etwa „Regierung bis 11/2024“. Grundlage ist eine Tabelle der Koalitionen mit Datum (im Quellcode: config/coalitions.csv). Die wenigen Wochen einer geschäftsführenden Regierung zu Beginn einer Wahlperiode zählen nicht als Regierungszeit.' }),
       h('h2', { text: 'Grundgesamtheiten' }),
       h('ul', {},
         h('li', { text: '„Alle Reden“: alle Reden von Mitgliedern einer Fraktion, auch wenn sie als Regierungsmitglied sprechen.' }),
@@ -570,10 +605,10 @@ async function pageTopics(v, params) {
     const W = TE.wps[st.wp];
     const parties = sortParties(W.adjusted.map((a) => a.party));
     const adjRows = (k, lab) => W.adjusted.filter((a) => a[k].n >= MIN_SPK).sort((a, b) => b[k].est - a[k].est).map((a) => ({
-      party: a.party, est: a[k].est, lo: a[k].lo, hi: a[k].hi, small: false, label: short(a.party),
+      party: a.party, est: a[k].est, lo: a[k].lo, hi: a[k].hi, small: false, label: short(a.party), tag: roleOf(a.party, st.wp).tag,
       aria: `${short(a.party)}: ${fmt(a[k].est, 2)} ${lab} je 1.000 Wörter gegenüber dem Themendurchschnitt, 95-%-KI ${range(a[k].lo, a[k].hi, 2)}`,
       tip: () => [tipHead(`${a.party} · ${st.wp}. WP`), tipRow(color(a.party), (a[k].est >= 0 ? '+' : '') + fmt(a[k].est, 2), `${lab} je 1.000 Wörter ggü. Themendurchschnitt`),
-        tipNote(`95-%-KI ${range(a[k].lo, a[k].hi, 2)}`), tipNote(`${fmt(a.speeches)} Reden mit Thema · ${fmt(a[k].n)} Redende`)],
+        tipNote(`95-%-KI ${range(a[k].lo, a[k].hi, 2)}`), tipNote(`${fmt(a.speeches)} Reden mit Thema · ${fmt(a[k].n)} Redende`), tipNote(roleOf(a.party, st.wp).detail)],
     }));
     const negRows = adjRows('neg', 'negative Emotionswörter'), posRows = adjRows('pos', 'positive Emotionswörter');
     const sym = (rows) => { const m = Math.max(0.5, ...rows.flatMap((r) => [Math.abs(r.lo), Math.abs(r.hi)])); return [-m, m]; };
@@ -586,6 +621,7 @@ async function pageTopics(v, params) {
     const tname = (t) => topicName.get(t) || String(t);
     const maxNeg = Math.max(...W.cells.filter((c) => c[2] >= MIN_CELL).map((c) => c[4]), 1);
     put(content,
+      govLine(st.wp, parties),
       h('h2', { text: 'Negative Emotionen – im Vergleich zum selben Thema' }),
       h('p', { class: 'sub', text: 'Abweichung vom Durchschnitt aller Reden zum selben Thema in derselben Wahlperiode, in Wörtern je 1.000. 0 = so emotional wie üblich bei diesen Themen. Mittelwert über Redende mit 95-%-Konfidenzintervall.' }),
       negBox,
@@ -597,9 +633,9 @@ async function pageTopics(v, params) {
       hmBox,
       h('details', { class: 'tbl' }, h('summary', { text: 'Tabelle' }),
         table(`Emotionen nach Thema, ${st.wp}. Wahlperiode`,
-          [{ label: 'Fraktion' }, { label: 'Negativ ggü. Thema', right: true }, { label: '95-%-KI', right: true }, { label: 'Positiv ggü. Thema', right: true }, { label: '95-%-KI', right: true }, { label: 'Anteil Reden zu den emotionalsten Themen', right: true }, { label: 'Reden', right: true }],
+          [{ label: 'Fraktion' }, { label: 'Rolle' }, { label: 'Negativ ggü. Thema', right: true }, { label: '95-%-KI', right: true }, { label: 'Positiv ggü. Thema', right: true }, { label: '95-%-KI', right: true }, { label: 'Anteil Reden zu den emotionalsten Themen', right: true }, { label: 'Reden', right: true }],
           parties.map((p) => { const a = W.adjusted.find((x) => x.party === p);
-            return [p, fmt(a.neg.est, 2), range(a.neg.lo, a.neg.hi, 2), fmt(a.pos.est, 2), range(a.pos.lo, a.pos.hi, 2), a.hot_share == null ? '–' : pct(a.hot_share), fmt(a.speeches)]; })),
+            return [p, roleText(p, st.wp), fmt(a.neg.est, 2), range(a.neg.lo, a.neg.hi, 2), fmt(a.pos.est, 2), range(a.pos.lo, a.pos.hi, 2), a.hot_share == null ? '–' : pct(a.hot_share), fmt(a.speeches)]; })),
         downloads('topic_emotion.csv')),
       validationSection(TE.validation),
       h('section', { class: 'box' },

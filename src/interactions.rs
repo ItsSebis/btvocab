@@ -121,6 +121,63 @@ fn coalition_on(date: &str) -> Vec<&'static str> {
         .unwrap_or_default()
 }
 
+/// Days since 1970-01-01 for an ISO date (yyyy-mm-dd); None if malformed.
+fn days(date: &str) -> Option<i64> {
+    let mut it = date.get(..10)?.split('-');
+    let (y, m, d): (i64, i64, i64) = (it.next()?.parse().ok()?, it.next()?.parse().ok()?, it.next()?.parse().ok()?);
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe - 719_468)
+}
+
+/// A party's time in the federal government within a period.
+pub struct GovSpell {
+    pub party: &'static str,
+    /// First and last day in government, clipped to the period.
+    pub from: String,
+    pub to: String,
+    /// Share of the period's days spent in government.
+    pub share: f64,
+}
+
+/// Governing parties between two ISO dates (inclusive), from config/coalitions.csv.
+pub fn government(first: &str, last: &str) -> Vec<GovSpell> {
+    let (Some(a), Some(b)) = (days(first), days(last)) else { return vec![] };
+    let total = (b - a + 1).max(1) as f64;
+    let mut acc: BTreeMap<&'static str, (i64, i64, i64)> = BTreeMap::new(); // party → (from, to, days)
+    for (f, t, parties) in COALITIONS.iter() {
+        let (Some(cf), Some(ct)) = (days(f), days(t)) else { continue };
+        let (lo, hi) = (cf.max(a), ct.min(b));
+        if lo > hi {
+            continue;
+        }
+        for p in parties {
+            let e = acc.entry(p).or_insert((lo, hi, 0));
+            e.0 = e.0.min(lo);
+            e.1 = e.1.max(hi);
+            e.2 += hi - lo + 1;
+        }
+    }
+    let iso = |d: i64| {
+        // inverse of `days` (civil from days)
+        let z = d + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let dd = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        format!("{:04}-{m:02}-{dd:02}", yoe + era * 400 + i64::from(m <= 2))
+    };
+    acc.into_iter()
+        .map(|(party, (f, t, n))| GovSpell { party, from: iso(f), to: iso(t), share: n as f64 / total })
+        .collect()
+}
+
 /// Comments name parties by their current canonical label; speeches carry the label of their
 /// Wahlperiode. Map the former to the latter for the party families that were renamed.
 fn era_label(party: &str, wp: u16) -> &str {
@@ -209,6 +266,21 @@ pub fn print_matrix(it: &Interactions, kind: &str, min_speeches: u64) {
 #[cfg(test)]
 mod coalition_tests {
     use super::*;
+
+    #[test]
+    fn government_spells() {
+        // WP 20: Ampel until the FDP left (2024-11-07), caretaker CDU/CSU+SPD before 2021-12-08.
+        let g = government("2021-10-26", "2025-03-25");
+        let get = |p: &str| g.iter().find(|s| s.party == p).map(|s| (s.share, s.from.clone(), s.to.clone()));
+        let (spd, ..) = get("SPD").unwrap();
+        assert!(spd > 0.99);
+        let (fdp, _, to) = get("FDP").unwrap();
+        assert!(fdp > 0.8 && fdp < 0.9 && to == "2024-11-07");
+        let (union, ..) = get("CDU/CSU").unwrap();
+        assert!(union < 0.05);
+        assert_eq!(days("1970-01-01"), Some(0));
+        assert_eq!(days("2000-03-01"), Some(11017));
+    }
 
     #[test]
     fn coalitions_by_date() {
