@@ -171,6 +171,7 @@ pub fn ensure_emotion_sample(conn: &mut Connection, size: usize) -> Result<usize
         exclude_government: true,
         min_speakers: 0,
         bootstrap_iters: 0,
+        by_bloc: false,
     };
     let sql = format!(
         "SELECT s.id, s.wahlperiode, s.party FROM speech s JOIN metrics m ON m.speech_id = s.id
@@ -615,6 +616,8 @@ pub struct TopicEmotion {
     pub cells: BTreeMap<(u16, String, u16), (usize, usize, f64, f64)>,
     /// (wp, party) → topic-adjusted negative / positive (speaker bootstrap), speeches
     pub adjusted: BTreeMap<(u16, String), (stats::BootstrapCi, stats::BootstrapCi, usize)>,
+    /// (wp, bloc) → same, pooled over all speeches of the governing parties / the opposition.
+    pub adjusted_blocs: BTreeMap<(u16, String), (stats::BootstrapCi, stats::BootstrapCi, usize)>,
     /// (wp, party) → share of the party's speeches on the WP's most negative third of topics
     pub hot_share: BTreeMap<(u16, String), f64>,
 }
@@ -629,17 +632,18 @@ pub fn topic_emotion(conn: &Connection, model: &str, wps: &[u16], iters: usize) 
         exclude_government: true,
         min_speakers: 0,
         bootstrap_iters: iters,
+        by_bloc: false,
     };
     let sql = format!(
         "SELECT s.wahlperiode, s.party, COALESCE(s.speaker_id, s.speaker_name, s.id), s.top_title,
-                e.emo_negative, e.emo_positive
+                e.emo_negative, e.emo_positive, s.date
          FROM speech s JOIN metrics m ON m.speech_id = s.id
               JOIN metrics_emotion e ON e.speech_id = s.id AND e.version = {}
          WHERE {} AND s.source IN ('bt-xml', 'bt-text') AND s.party <> 'fraktionslos'",
         emotion::EMOTION_VERSION,
         population_where(&o)
     );
-    struct R { wp: u16, party: String, speaker: String, topic: Option<u16>, neg: f64, pos: f64 }
+    struct R { wp: u16, party: String, speaker: String, topic: Option<u16>, neg: f64, pos: f64, date: String }
     let mut stmt = conn.prepare(&sql)?;
     let rows: Vec<R> = stmt
         .query_map(rusqlite::params_from_iter(o.wahlperioden.iter()), |r| {
@@ -651,6 +655,7 @@ pub fn topic_emotion(conn: &Connection, model: &str, wps: &[u16], iters: usize) 
                 topic: t.and_then(|t| topic_of.get(&title_id(&t)).copied()),
                 neg: r.get(4)?,
                 pos: r.get(5)?,
+                date: r.get(6)?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -668,6 +673,7 @@ pub fn topic_emotion(conn: &Connection, model: &str, wps: &[u16], iters: usize) 
     }
     let mut cell_acc: BTreeMap<(u16, String, u16), (usize, HashSet<&str>, f64, f64)> = BTreeMap::new();
     let mut adj: BTreeMap<(u16, String), (Vec<(&str, f64)>, Vec<(&str, f64)>)> = BTreeMap::new();
+    let mut adj_b: BTreeMap<(u16, String), (Vec<(&str, f64)>, Vec<(&str, f64)>)> = BTreeMap::new();
     for r in &labelled {
         let t = r.topic.unwrap();
         let c = cell_acc.entry((r.wp, r.party.clone(), t)).or_default();
@@ -679,18 +685,26 @@ pub fn topic_emotion(conn: &Connection, model: &str, wps: &[u16], iters: usize) 
         let a = adj.entry((r.wp, r.party.clone())).or_default();
         a.0.push((&r.speaker, r.neg - lvl.1));
         a.1.push((&r.speaker, r.pos - lvl.2));
+        if let Some(b) = crate::interactions::bloc_on(&r.party, &r.date) {
+            let a = adj_b.entry((r.wp, b.to_string())).or_default();
+            a.0.push((&r.speaker, r.neg - lvl.1));
+            a.1.push((&r.speaker, r.pos - lvl.2));
+        }
     }
     let cells = cell_acc
         .into_iter()
         .map(|(k, (n, s, neg, pos))| (k, (n, s.len(), neg / n as f64, pos / n as f64)))
         .collect();
-    let adjusted = adj
-        .into_iter()
-        .filter_map(|(k, (n, p))| {
-            let len = n.len();
-            Some((k, (stats::speaker_bootstrap(&n, iters, 0.95, 42)?, stats::speaker_bootstrap(&p, iters, 0.95, 42)?, len)))
-        })
-        .collect();
+    let boot = |m: BTreeMap<(u16, String), (Vec<(&str, f64)>, Vec<(&str, f64)>)>| -> BTreeMap<(u16, String), (stats::BootstrapCi, stats::BootstrapCi, usize)> {
+        m.into_iter()
+            .filter_map(|(k, (n, p))| {
+                let len = n.len();
+                Some((k, (stats::speaker_bootstrap(&n, iters, 0.95, 42)?, stats::speaker_bootstrap(&p, iters, 0.95, 42)?, len)))
+            })
+            .collect()
+    };
+    let adjusted = boot(adj);
+    let adjusted_blocs = boot(adj_b);
     // Hot topics: per WP, the most negative third of topics (≥ 30 speeches).
     let mut hot_share = BTreeMap::new();
     for wp in wps {
@@ -726,6 +740,7 @@ pub fn topic_emotion(conn: &Connection, model: &str, wps: &[u16], iters: usize) 
         topic_level,
         cells,
         adjusted,
+        adjusted_blocs,
         hot_share,
     })
 }
@@ -758,6 +773,12 @@ pub fn to_json(te: &TopicEmotion) -> Value {
             .map(|((_, p), (n, pz, len))| json!({"party": p, "neg": ci(n), "pos": ci(pz), "speeches": len,
                 "hot_share": te.hot_share.get(&(wp, p.clone()))}))
             .collect();
+        let blocs: Vec<Value> = te
+            .adjusted_blocs
+            .iter()
+            .filter(|((w, _), _)| *w == wp)
+            .map(|((_, b), (n, pz, len))| json!({"bloc": b, "neg": ci(n), "pos": ci(pz), "speeches": len}))
+            .collect();
         let cells: Vec<Value> = te
             .cells
             .iter()
@@ -771,7 +792,7 @@ pub fn to_json(te: &TopicEmotion) -> Value {
             .map(|((_, t), (n, neg, pos))| json!([t, n, (neg * 100.0).round() / 100.0, (pos * 100.0).round() / 100.0]))
             .collect();
         let (n, lab) = te.wp_coverage.get(&wp).copied().unwrap_or((0, 0));
-        wps.insert(wp.to_string(), json!({"adjusted": adjusted, "cells": cells, "topics": level,
+        wps.insert(wp.to_string(), json!({"adjusted": adjusted, "adjusted_blocs": blocs, "cells": cells, "topics": level,
             "speeches": n, "speeches_with_topic": lab}));
     }
     json!({

@@ -263,3 +263,28 @@ Results (speech of 9 Oct 2025 on Syria, manually reviewed):
 - Note: the CLI reports `web_search_requests = 0` although sources were fetched (Claude Code's own
   WebSearch/WebFetch tools are not counted as server tools); count turns instead.
 
+### Tier C run, check prompt v2 (all 75 pilot claims, 2026-11-30)
+
+Sebi's request: check all claims, search sources by reputation, and end each result with a self-critical
+confidence in %. `btvocab claims check` (check v2, table `claim_check`): source tiers *amtlich >
+wissenschaftlich > etablierte Medien > sonstige* (Wikipedia etc. only as a pointer), speech date as the
+reference (ignore later data), evidence strictly per claim id, `confidence` 0–100 + `confidence_reason`.
+3 claims of the same speech per call, 3 parallel `claude -p` processes.
+
+- Volume: 75 claims, 27 calls, ≈ 3.0 M input tokens (fetched web pages) + 0.21 M output, ≈ $2.68 at API
+  list price (subscription: nothing billed), ≈ 11 min wall time. ≈ 40,000 input tokens per claim →
+  checking every numeric claim of WP 18–21 (≈ 160,000) would be ≈ 6 billion tokens: **only for samples
+  and selected claims**, not the whole corpus.
+- Suggestions: bestätigt 20 (mean confidence 74 %), ungenau 28 (52 %), nicht prüfbar 24 (47 %),
+  widerlegt 3 (53 %). Confidence ≥ 70 %: 21 claims. Sources cited: 83 amtlich, 8 wissenschaftlich,
+  32 Medien, 35 sonstige.
+- Manual review of the Syria speech (10 claims) and all three *widerlegt*: v2 fixed the v1 problems —
+  later data explicitly excluded (e.g. UN figures from 2026), Turkey judged with UNHCR data of Oct 2025,
+  evidence per claim. The confidence reasons are honest ("PDF not readable (403)", "only search snippet").
+- But all three *widerlegt* are doubtful: CPI "+20.5 % in five years" — the August 2020 index was
+  derived, not read (the speaker may be right); home ownership 43.5 % — a definitional question
+  (persons vs households, Pestel estimate) → rather *ungenau*; flax retting 1953 — a single local
+  newspaper article (confidence 40 %). **AI "widerlegt" must never be shown without human review.**
+- Practical rule for the review queue: sort by confidence; ≥ 70 % with an official source = fast human
+  confirmation; < 50 % or *widerlegt* = full manual research.
+

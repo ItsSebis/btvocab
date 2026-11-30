@@ -18,6 +18,8 @@
   --pc-bsw: #7040b0;
   --pc-fl: #8a8a8a;
   --pc-other: #8a8a8a;
+  --pc-gov: #2f4858;
+  --pc-opp: #c4661f;
   --seq-0: #f2f7fe; --seq-1: #cce3fd; --seq-2: #9dc8f7; --seq-3: #6aabf1;
   --seq-4: #338ced; --seq-5: #2370cd; --seq-6: #1757ac; --seq-7: #0e3d7e;
   --seq-ink-0: #191919; --seq-ink-1: #191919; --seq-ink-2: #191919; --seq-ink-3: #191919;
@@ -33,6 +35,7 @@
     --grid: #303030; --hover: rgba(255, 255, 255, 0.06); --accent: #6aabf1; --focus: #6aabf1;
     --pc-union: #c9c9c9; --pc-spd: #c62b38; --pc-afd: #3a92e6; --pc-fdp: #9a7c12;
     --pc-gruene: #55b64a; --pc-linke: #e468b4; --pc-bsw: #8a4cc8;
+    --pc-gov: #9fb8c8; --pc-opp: #e08a4a;
     --seq-0: #0e3d7e; --seq-1: #1757ac; --seq-2: #2370cd; --seq-3: #338ced;
     --seq-4: #6aabf1; --seq-5: #9dc8f7; --seq-6: #cce3fd; --seq-7: #f2f7fe;
     --seq-ink-0: #ffffff; --seq-ink-1: #ffffff; --seq-ink-2: #ffffff; --seq-ink-3: #191919;
@@ -286,3 +289,12 @@ dl dd { margin: 2px 0 0; color: var(--ink-2); }
 .qmsg { color: var(--pc-spd); font-size: 14px; min-height: 1em; }
 .suggest { border: 1px dashed var(--grid); border-radius: var(--radius); padding: 10px 12px; font-size: 14px; }
 .suggest p { margin: 0 0 6px; overflow-wrap: anywhere; }
+.bloc-h { margin-top: 28px; }
+.sugline { margin: 6px 0; font-size: 14px; }
+.sugline summary { cursor: pointer; color: var(--ink-2); }
+.sugline .suggest { margin-top: 8px; }
+.conf { font-size: 12.5px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.srcs { margin: 4px 0 6px; padding-left: 18px; font-size: 13.5px; }
+.srcs li { margin-bottom: 3px; overflow-wrap: anywhere; }
+.tier { font-size: 11px; border: 1px solid var(--grid); border-radius: 999px; padding: 0 6px; color: var(--ink-2); white-space: nowrap; }
+.tier-amtlich { border-color: var(--accent); color: var(--accent); }

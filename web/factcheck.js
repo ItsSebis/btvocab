@@ -54,6 +54,7 @@ function claimCard(c, s, statusKey) {
     h('blockquote', { text: `„${c.q}“` }),
     h('p', { class: 'claim-norm' }, h('b', { text: 'Prüfbare Aussage: ' }), c.c),
     c.src ? h('p', { class: 'claim-src' }, 'Mögliche Prüfquelle (Vorschlag des Modells): ', h('i', { text: c.src })) : null,
+    c.suggest && statusKey === 'none' ? suggestLine(c.suggest) : null,
     h('p', { class: 'claim-meta' }, h('i', { class: 'dot', style: { background: color(s.party) } }),
       `${s.speaker} (${short(s.party)}) · ${fmtDate(s.date)} · `, h('a', { href: pdfUrl(s), text: `Plenarprotokoll ${s.wp}/${s.session}` })));
 }
@@ -70,14 +71,29 @@ function exampleCard(e) {
 }
 
 const SUG = { 'bestätigt': 'ok', ungenau: 'vague', widerlegt: 'wrong', 'nicht prüfbar': 'na' };
+const TIER_DE = { amtlich: 'amtlich', wissenschaftlich: 'Wissenschaft', 'etablierte Medien': 'Medien', sonstige: 'sonstige' };
+const confText = (g) => (g.confidence == null ? '' : `Konfidenz ${g.confidence} %`);
+function sourceList(g) {
+  const src = Array.isArray(g.sources) ? g.sources : (g.source_url ? [{ title: g.source_title, url: g.source_url }] : []);
+  if (!src.length) return null;
+  return h('ul', { class: 'srcs' }, src.map((x) => h('li', {},
+    x.tier ? h('span', { class: `tier tier-${(x.tier || '').split(' ')[0]}`, text: TIER_DE[x.tier] || x.tier }) : null, ' ',
+    x.url ? h('a', { href: x.url, rel: 'noopener', text: x.title || x.url }) : (x.title || ''),
+    x.published ? h('span', { class: 'ctype', text: ` · ${x.published}` }) : null)));
+}
 function suggestBox(g) {
   return h('div', { class: 'suggest' },
-    h('p', {}, h('b', { text: 'KI-Vorschlag: ' }), badge(SUG[g.verdict] || 'na'), h('span', { class: 'ctype', text: ` ${g.model}, mit Websuche – kein Urteil` })),
+    h('p', {}, h('b', { text: 'KI-Vorschlag: ' }), badge(SUG[g.verdict] || 'na'), ' ', h('span', { class: 'conf', text: confText(g) }),
+      h('span', { class: 'ctype', text: ` · ${g.model}, Websuche – kein Urteil` })),
     g.value ? h('p', {}, h('b', { text: 'Wert laut Quelle: ' }), g.value) : null,
     g.note ? h('p', { text: g.note }) : null,
-    g.source_url ? h('p', { class: 'claim-src' }, 'Quelle: ', h('a', { href: g.source_url, rel: 'noopener', text: g.source_title || g.source_url })) : null,
+    sourceList(g),
+    g.confidence_reason ? h('p', { class: 'claim-src' }, h('b', { text: 'Selbsteinschätzung: ' }), g.confidence_reason) : null,
     h('p', { class: 'note', text: 'Vorschläge sind oft falsch: Quelle öffnen und selbst prüfen.' }));
 }
+const suggestLine = (g) => h('details', { class: 'sugline' },
+  h('summary', {}, 'KI-Vorschlag: ', badge(SUG[g.verdict] || 'na'), ' ', h('span', { class: 'conf', text: confText(g) })),
+  suggestBox(g));
 
 /* ---------- review queue prototype (stored only in this browser) ---------- */
 const QKEY = 'btvocab-fc-review-v1';
@@ -163,14 +179,33 @@ export async function pageFactcheck(v, load) {
   for (const s of modern) { const e = byParty.get(s.party) || { claims: 0, words: 0, n: 0 }; e.claims += s.claims.length; e.words += s.words; e.n += 1; byParty.set(s.party, e); }
   const parties = sortParties([...byParty.keys()]);
   const densBox = h('div', { class: 'chart' });
-  const BLOC_DE = { regierung: 'Regierung', opposition: 'Opposition' };
-  const blocs = (P.density_by_bloc || []).slice().sort((a, b) => (a.bloc === 'regierung' ? -1 : 1));
+  const BLOC_DE = { Regierung: 'Regierung', Opposition: 'Opposition' };
+  const blocs = (P.density_by_bloc || []).slice().sort((a, b) => (a.bloc === 'Regierung' ? -1 : 1));
   const blocParties = (b) => sortParties([...new Set(sp.filter((s) => s.bloc === b).map((s) => short(s.party)))].map((x) => x)).join(', ');
   const blocBox = h('div', { class: 'chart' });
   const typeCounts = {};
   for (const { c } of all) typeCounts[c.t] = (typeCounts[c.t] || 0) + 1;
   const typeBox = h('div', { class: 'chart' });
 
+  // Overview of the AI check (Tier C test): verdict × confidence, also pooled by bloc.
+  function sugSummary() {
+    const withS = all.filter(({ c }) => c.suggest);
+    if (!withS.length) return null;
+    const order = ['bestätigt', 'ungenau', 'widerlegt', 'nicht prüfbar'];
+    const row = (label, items) => {
+      const n = items.length;
+      return [label, fmt(n), ...order.map((v) => { const k = items.filter(({ c }) => c.suggest.verdict === v).length; return n ? `${k} (${pct(k / n)})` : '–'; }),
+        n ? `${fmt(items.reduce((a, { c }) => a + (c.suggest.confidence || 0), 0) / n, 0)} %` : '–'];
+    };
+    const hi = withS.filter(({ c }) => (c.suggest.confidence || 0) >= 70);
+    return h('section', {},
+      h('h2', { text: 'KI-Prüfung der Pilotbehauptungen (Test)' }),
+      h('p', { class: 'sub', text: `Ein Sprachmodell (${withS[0].c.suggest.model}) mit Websuche hat ${fmt(withS.length)} Behauptungen recherchiert: Quellen nach Ansehen (amtlich vor Wissenschaft vor Medien), Maßstab ist der Datenstand am Tag der Rede, am Ende eine selbstkritische Konfidenz in Prozent. Das sind Vorschläge für die menschliche Prüfung, keine Urteile.` }),
+      table('KI-Vorschläge nach Urteil', [{ label: 'Gruppe' }, { label: 'Behauptungen', right: true }, ...order.map((v) => ({ label: v, right: true })), { label: 'mittlere Konfidenz', right: true }],
+        [row('Alle', withS), row('davon Konfidenz ≥ 70 %', hi),
+          row('Reden der Regierungsfraktionen', withS.filter(({ s }) => s.bloc === 'Regierung')), row('Reden der Opposition', withS.filter(({ s }) => s.bloc === 'Opposition'))]),
+      h('p', { class: 'note', text: 'Nur 14 Reden: Die Aufteilung nach Regierung und Opposition zeigt das Format der fertigen Auswertung, ist aber nicht aussagekräftig. Für belastbare Anteile braucht es eine Zufallsstichprobe mit gleich vielen Behauptungen je Block und menschlich bestätigte Urteile.' }));
+  }
   const SHOW = 12;
   const st = { party: 'all', more: false };
   const list = h('div');
@@ -180,9 +215,9 @@ export async function pageFactcheck(v, load) {
     put(list, h('div', { class: 'claims' }, shown.map(({ c, s }) => claimCard(c, s, 'none'))),
       sel.length > shown.length ? h('p', { class: 'after-chart' }, h('button', { type: 'button', class: 'btn', text: `Alle ${sel.length} Behauptungen anzeigen`, onclick: () => { st.more = true; drawList(); } })) : null);
   };
-  // Claims with an AI suggestion first (Tier C test), then other numeric claims.
+  // Claims with an AI suggestion first, most confident first (fast human confirmation), then the rest.
   const numeric = all.filter(({ c }) => c.t === 'statistik' || c.num);
-  const queueItems = [...numeric.filter(({ c }) => c.suggest), ...numeric.filter(({ c }) => !c.suggest)].slice(0, 12).map(({ c, s, k }) => ({ c, s, key: `${s.id}#${k}` }));
+  const queueItems = [...numeric.filter(({ c }) => c.suggest).sort((a, b) => (b.c.suggest.confidence || 0) - (a.c.suggest.confidence || 0)), ...numeric.filter(({ c }) => !c.suggest)].slice(0, 12).map(({ c, s, k }) => ({ c, s, key: `${s.id}#${k}` }));
 
   // One row per measured backend / setting (primary first). WP 18–21 and monthly columns.
   const runLabel = (r) => {
@@ -224,6 +259,7 @@ export async function pageFactcheck(v, load) {
         h('dt', {}, badge('review')), h('dd', { text: 'Eine Prüfung läuft (z. B. Zuordnung zu einem veröffentlichten Faktencheck). Noch kein Urteil.' }),
         h('dt', {}, badge('none')), h('dd', { text: 'Automatisch als prüfbar erkannt, aber von niemandem geprüft – der Normalfall. Kein Hinweis darauf, dass etwas falsch ist.' }))),
 
+    sugSummary(),
     h('h2', { text: 'Behauptungen aus den Pilotreden' }),
     h('p', { class: 'sub', text: `Von einem Sprachmodell (${P.model}) aus ${fmt(M.speeches)} echten Reden herausgezogen. Alle ungeprüft – das Modell entscheidet nur, was prüfbar ist, nicht was stimmt.` }),
     h('div', { class: 'controls' }, chips('Fraktion', [['all', 'Alle'], ...sortParties([...new Set(sp.map((s) => s.party))]).map((p) => [p, short(p), color(p)])], st.party, (x) => { st.party = x; st.more = false; drawList(); })),
@@ -231,7 +267,7 @@ export async function pageFactcheck(v, load) {
 
     h('h2', { text: 'Prüfwarteschlange (Prototyp)' }),
     h('p', { class: 'sub', text: 'So bearbeitet die Redaktion Zahlenbehauptungen. In dieser Vorschau wird nichts veröffentlicht oder übertragen: Eingaben bleiben nur in diesem Browser und lassen sich als CSV exportieren.' }),
-    queueItems.some((x) => x.c.suggest) ? h('p', { class: 'note', text: 'KI-Vorschläge (Test mit 6 Aussagen, Claude Haiku mit Websuche): Das Modell findet passende Zahlen und Quellen, die Vorschläge sind aber unzuverlässig. In 2 von 6 Fällen war der Vorschlag methodisch falsch: einmal mit Daten von nach der Rede, einmal mit Belegen einer anderen Aussage. Meist nennt es Sekundärquellen. Deshalb nur Recherchehilfe, nie Urteil.' }) : null,
+    queueItems.some((x) => x.c.suggest) ? h('p', { class: 'note', text: 'KI-Vorschläge: Das Modell hält sich an den Datenstand am Tag der Rede und schätzt seine Recherche ehrlich ein, etwa „PDF nicht lesbar“ oder „nur Suchausschnitt“. Die drei Vorschläge „widerlegt“ in diesem Test sind bei näherem Hinsehen zweifelhaft: einmal ein abgeleiteter statt abgelesener Indexwert, einmal eine Definitionsfrage, einmal ein einzelner Lokalzeitungsbeleg. Deshalb gilt: nur Recherchehilfe, Urteil immer durch Menschen.' }) : null,
     reviewQueue(queueItems),
 
     h('h2', { text: 'Aufwand und Kosten (gemessen)' }),
@@ -262,7 +298,7 @@ export async function pageFactcheck(v, load) {
       aria: 'Prüfbare Behauptungen je 1.000 Wörter nach Fraktion (Pilot)',
     });
     if (blocs.length) bars(blocBox, {
-      items: blocs.map((b) => ({ label: BLOC_DE[b.bloc], v: b.per_1000, c: b.bloc === 'regierung' ? 'var(--ink)' : 'var(--ink-2)',
+      items: blocs.map((b) => ({ label: BLOC_DE[b.bloc], v: b.per_1000, c: b.bloc === 'Regierung' ? 'var(--ink)' : 'var(--ink-2)',
         aria: `${BLOC_DE[b.bloc]}: ${fmt(b.per_1000, 1)} Behauptungen je 1.000 Wörter (${b.speeches} Reden)`,
         tip: () => [tipHead(BLOC_DE[b.bloc]), tipNote(`${fmt(b.per_1000, 1)} Behauptungen je 1.000 Wörter`), tipNote(`${b.claims} Behauptungen in ${b.speeches} Reden (${fmt(b.words)} Wörter)`)] })),
       max: Math.max(...blocs.map((b) => b.per_1000)), c: 'var(--accent)', dec: 1, aria: 'Faktendichte Regierung gegen Opposition (gepoolt, Pilot)',

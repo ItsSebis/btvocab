@@ -84,6 +84,8 @@ Plan: see PLAN.md. Data notes: docs/zenodo-cpp-bt.md.
 - [x] Preview page `#/faktencheck` (web/factcheck.js, not in nav): density by party, gov vs opp pooled, verdict badges on FICTIONAL examples only, real pilot claims all "Ungeprüft", review-queue prototype (localStorage + CSV), cost table, caveats. export copies data/claims_pilot.json → factcheck_pilot.json.
 - Sebi 2026-11-30: named verdicts OK (personal-interest site) with KI-Hinweis (done); no Google FactCheck API key (Tier A via outlet feeds + ClaimReview JSON-LD); page in nav (done); model/backend after tests.
 - [x] `claude -p` backend (src/claudecli.rs; `claims cli --batch N`, `claims verify`): Haiku 5.5 on subscription works; 5 speeches/call recommended (1/call = 3–4 turns, 6× tokens; 14/call loses claims). Tier C web-search suggestions: 2/6 methodically wrong → research aid only. Details docs/factcheck-plan.md §10.
+- [x] Sebi: gov vs opposition pooled on all pages where sensible → `SummaryOptions.by_bloc` (bloc SQL from config/coalitions.csv, `interactions::bloc_sql`, tested against `bloc_on`); export adds `blocs` to summary.json / words.json / interactions.json and `adjusted_blocs` to topic_emotion.json; website: Überblick insight, Kennzahlen trend + table, Wörter "oder gepoolt", Zwischenrufe 2×2, Emotionen dot plots, Methode text.
+- [x] Sebi: `claims check` (check v2: reputation tiers, speech-date rule, self-critical confidence %) on all 75 pilot claims via claude -p Haiku: ≈ 40k input tokens/claim, $2.68 equiv.; 3 AI "widerlegt" all doubtful → humans only. Plan §10.
 - [ ] Next: prompt v2 + 30 hand-labelled speeches → choose backend (Gemini none vs Haiku batch5), then full WP 18–21 extraction (resumable, daily slices if via subscription).
 
 ## Next

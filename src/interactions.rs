@@ -43,10 +43,11 @@ pub struct Interactions {
 
 pub fn compute(conn: &Connection, pop: &SummaryOptions) -> Result<Interactions> {
     let sql = format!(
-        "SELECT s.id, s.wahlperiode, s.party, c.text, s.date
+        "SELECT s.id, s.wahlperiode, {}, c.text, s.date
          FROM speech s JOIN metrics m ON m.speech_id = s.id
          LEFT JOIN comment c ON c.speech_id = s.id
          WHERE {} ORDER BY s.id, c.seq",
+        crate::analyze::group_expr(pop),
         population_where(pop)
     );
     let mut res = Interactions {
@@ -73,13 +74,21 @@ pub fn compute(conn: &Connection, pop: &SummaryOptions) -> Result<Interactions> 
                 continue;
             };
             let date: String = r.get(4)?;
-            let from_parties: Vec<&str> = ev
+            let mut from_parties: Vec<&str> = ev
                 .parties
                 .iter()
                 .flat_map(|p| {
                     if *p == comments::COALITION { coalition_on(&date) } else { vec![era_label(p, wp)] }
                 })
                 .collect();
+            if pop.by_bloc {
+                // One event counts once per bloc ("Beifall bei der CDU/CSU und der SPD" = once Regierung).
+                let mut blocs: Vec<&str> = from_parties.iter().filter_map(|p| bloc_on(p, &date)).collect();
+                blocs.dedup();
+                blocs.sort_unstable();
+                blocs.dedup();
+                from_parties = blocs;
+            }
             for from in from_parties {
                 let cell = res
                     .cells
@@ -112,13 +121,27 @@ static COALITIONS: std::sync::LazyLock<Vec<(String, String, Vec<&'static str>)>>
             .collect()
     });
 
-/// Bloc of a party on an ISO date: "regierung" (governing party), "opposition", or None for
-/// groups outside the comparison (fraktionslos, unknown labels without a Fraktion).
+pub const GOV: &str = "Regierung";
+pub const OPP: &str = "Opposition";
+
+/// Bloc of a party on an ISO date: `GOV` (governing party), `OPP`, or None for groups outside
+/// the comparison (fraktionslos, unknown labels without a Fraktion).
 pub fn bloc_on(party: &str, date: &str) -> Option<&'static str> {
     if party == "fraktionslos" || party.is_empty() {
         return None;
     }
-    Some(if coalition_on(date).contains(&party) { "regierung" } else { "opposition" })
+    Some(if coalition_on(date).contains(&party) { GOV } else { OPP })
+}
+
+/// SQL expression (alias `s` = speech) for the bloc of a speech on its date, from
+/// config/coalitions.csv; NULL for fraktionslos. Same logic as `bloc_on`.
+pub fn bloc_sql() -> String {
+    let q = |x: &str| format!("'{}'", x.replace('\'', "''"));
+    let arms: Vec<String> = COALITIONS
+        .iter()
+        .map(|(f, t, ps)| format!("(s.date BETWEEN {} AND {} AND s.party IN ({}))", q(f), q(t), ps.iter().map(|p| q(p)).collect::<Vec<_>>().join(",")))
+        .collect();
+    format!("(CASE WHEN s.party = 'fraktionslos' THEN NULL WHEN {} THEN '{GOV}' ELSE '{OPP}' END)", arms.join(" OR "))
 }
 
 /// Governing parties on an ISO date (config/coalitions.csv).
@@ -292,9 +315,23 @@ mod coalition_tests {
     }
 
     #[test]
+    fn bloc_sql_matches_bloc_on() {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE TABLE speech (party TEXT, date TEXT)").unwrap();
+        let cases = [("FDP", "2023-05-10"), ("FDP", "2025-01-10"), ("SPD", "2025-06-01"), ("AfD", "2025-06-01"),
+                     ("CDU/CSU", "1983-03-30"), ("DP", "1951-01-01"), ("fraktionslos", "2023-05-10")];
+        for (p, d) in cases {
+            let got: Option<String> = c
+                .query_row(&format!("SELECT {} FROM (SELECT ?1 AS party, ?2 AS date) s", bloc_sql()), [p, d], |r| r.get(0))
+                .unwrap();
+            assert_eq!(got.as_deref(), bloc_on(p, d), "{p} {d}");
+        }
+    }
+
+    #[test]
     fn bloc_by_date() {
-        assert_eq!(bloc_on("FDP", "2023-05-10"), Some("regierung"));
-        assert_eq!(bloc_on("FDP", "2025-01-10"), Some("opposition"));
+        assert_eq!(bloc_on("FDP", "2023-05-10"), Some(GOV));
+        assert_eq!(bloc_on("FDP", "2025-01-10"), Some(OPP));
         assert_eq!(bloc_on("fraktionslos", "2023-05-10"), None);
     }
 

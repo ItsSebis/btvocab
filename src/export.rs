@@ -117,6 +117,7 @@ pub fn export(conn: &Connection, out: &Path, o: &ExportOptions) -> Result<()> {
         exclude_government: false,
         min_speakers: 0,
         bootstrap_iters: o.bootstrap_iters,
+        by_bloc: false,
     };
 
     // meta.json — coverage per WP.
@@ -197,6 +198,9 @@ pub fn export(conn: &Connection, out: &Path, o: &ExportOptions) -> Result<()> {
     // summary.json — both populations.
     let all = analyze::summarize(conn, &base)?;
     let mps = analyze::summarize(conn, &SummaryOptions { exclude_government: true, ..base.clone() })?;
+    // Pooled government vs opposition (bloc on the speech date), same metrics and populations.
+    let bloc_all = analyze::summarize(conn, &SummaryOptions { by_bloc: true, ..base.clone() })?;
+    let bloc_mps = analyze::summarize(conn, &SummaryOptions { by_bloc: true, exclude_government: true, ..base.clone() })?;
     write_json(
         &dir.join("summary.json"),
         &json!({
@@ -204,7 +208,11 @@ pub fn export(conn: &Connection, out: &Path, o: &ExportOptions) -> Result<()> {
             "populations": {
                 "all": all.iter().map(group_json).collect::<Vec<_>>(),
                 "mps": mps.iter().map(group_json).collect::<Vec<_>>(),
-            }
+            },
+            "blocs": {
+                "all": bloc_all.iter().map(group_json).collect::<Vec<_>>(),
+                "mps": bloc_mps.iter().map(group_json).collect::<Vec<_>>(),
+            },
         }),
     )?;
     analyze::write_summary_csv(&dir.join("summary.csv"), &all)?;
@@ -213,50 +221,58 @@ pub fn export(conn: &Connection, out: &Path, o: &ExportOptions) -> Result<()> {
     // words.json — top distinctive words per WP × party.
     let wo = WordsOptions { top_n: 40, min_count: 50, prior_scale: 10_000.0 };
     let pw = words::distinctive(conn, &base, &wo)?;
-    let mut wmap: BTreeMap<String, serde_json::Map<String, Value>> = BTreeMap::new();
-    for r in &pw {
-        if r.tokens < 20_000 {
-            continue;
+    let bw = words::distinctive(conn, &SummaryOptions { by_bloc: true, ..base.clone() }, &wo)?;
+    let word_map = |rows: &[words::PartyWords]| {
+        let mut wmap: BTreeMap<String, serde_json::Map<String, Value>> = BTreeMap::new();
+        for r in rows {
+            if r.tokens < 20_000 {
+                continue;
+            }
+            let (over, under) = top_words(&r.scores, wo.top_n, wo.min_count);
+            let enc = |v: Vec<&crate::stats::WordScore>| {
+                v.iter()
+                    .map(|s| json!([s.word, (s.zeta * 100.0).round() / 100.0, s.count_group, s.count_rest]))
+                    .collect::<Vec<_>>()
+            };
+            wmap.entry(r.wp.to_string()).or_default().insert(
+                r.party.clone(),
+                json!({"tokens": r.tokens, "over": enc(over), "under": enc(under)}),
+            );
         }
-        let (over, under) = top_words(&r.scores, wo.top_n, wo.min_count);
-        let enc = |v: Vec<&crate::stats::WordScore>| {
-            v.iter()
-                .map(|s| json!([s.word, (s.zeta * 100.0).round() / 100.0, s.count_group, s.count_rest]))
-                .collect::<Vec<_>>()
-        };
-        wmap.entry(r.wp.to_string()).or_default().insert(
-            r.party.clone(),
-            json!({"tokens": r.tokens, "over": enc(over), "under": enc(under)}),
-        );
-    }
+        wmap
+    };
     write_json(
         &dir.join("words.json"),
-        &json!({"fields": ["word", "zeta", "count_party", "count_rest"], "wps": wmap}),
+        &json!({"fields": ["word", "zeta", "count_party", "count_rest"], "wps": word_map(&pw), "blocs": word_map(&bw)}),
     )?;
     words::write_csv(&dir.join("distinctive_words.csv"), &pw, &wo)?;
 
     // interactions.json — per WP: parties, speeches, cells per kind.
     let it = interactions::compute(conn, &SummaryOptions { min_tokens: 0, ..base.clone() })?;
-    let mut imap: BTreeMap<String, Value> = BTreeMap::new();
-    let wps: Vec<u16> = it.speeches.keys().map(|(w, _)| *w).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
-    for wp in wps {
-        let speeches: serde_json::Map<String, Value> = it
-            .speeches
-            .iter()
-            .filter(|((w, _), _)| *w == wp)
-            .map(|((_, p), n)| (p.clone(), json!(n)))
-            .collect();
-        let mut kinds: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
-        for ((w, k, from, to), c) in &it.cells {
-            if *w == wp {
-                kinds.entry(k).or_default().push(json!([from, to, c.whole, c.partial]));
+    let ib = interactions::compute(conn, &SummaryOptions { min_tokens: 0, by_bloc: true, ..base.clone() })?;
+    let inter_map = |it: &interactions::Interactions| {
+        let mut imap: BTreeMap<String, Value> = BTreeMap::new();
+        let wps: Vec<u16> = it.speeches.keys().map(|(w, _)| *w).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        for wp in wps {
+            let speeches: serde_json::Map<String, Value> = it
+                .speeches
+                .iter()
+                .filter(|((w, _), _)| *w == wp)
+                .map(|((_, p), n)| (p.clone(), json!(n)))
+                .collect();
+            let mut kinds: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
+            for ((w, k, from, to), c) in &it.cells {
+                if *w == wp {
+                    kinds.entry(k).or_default().push(json!([from, to, c.whole, c.partial]));
+                }
             }
+            imap.insert(wp.to_string(), json!({"speeches": speeches, "cells": kinds}));
         }
-        imap.insert(wp.to_string(), json!({"speeches": speeches, "cells": kinds}));
-    }
+        imap
+    };
     write_json(
         &dir.join("interactions.json"),
-        &json!({"fields": ["from", "to", "whole", "partial"], "wps": imap,
+        &json!({"fields": ["from", "to", "whole", "partial"], "wps": inter_map(&it), "blocs": inter_map(&ib),
                 "unclassified_share": it.events_other as f64 / it.events_total.max(1) as f64}),
     )?;
     interactions::write_csv(&dir.join("interactions.csv"), &it)?;

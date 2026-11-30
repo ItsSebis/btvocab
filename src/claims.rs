@@ -82,6 +82,7 @@ fn population() -> String {
         exclude_government: false,
         min_speakers: 0,
         bootstrap_iters: 0,
+        by_bloc: false,
     })
 }
 
@@ -182,63 +183,136 @@ pub fn run_cli(conn: &Connection, data_dir: &Path, model: &str, batch: usize) ->
     Ok(done)
 }
 
-const VERIFY_SYSTEM: &str = r#"You assist a human fact-checker. You check factual claims from German Bundestag speeches against official primary sources (Destatis/GENESIS, Bundesagentur für Arbeit, Bundesbank, Eurostat, BAMF, bundeshaushalt.de, gesetze-im-internet.de, bundesverfassungsgericht.de, official government press releases). Use web search; prefer the primary source over news articles.
+pub const CHECK_VERSION: i64 = 2;
 
-Judge against the data that was available on the date of the speech (official figures get revised later). Tolerance: the precision the speaker used ("rund", "über", rounding). If you cannot find a reliable source quickly, answer "nicht prüfbar" — never guess. Cite only pages that you actually found in your search results.
+const CHECK_SYSTEM: &str = r#"You assist a human fact-checker. You check factual claims from German Bundestag speeches. You only draft suggestions; a human decides.
+
+SOURCES — search by reputation and use the most reputable source you can find:
+1. "amtlich": official primary sources — Destatis/GENESIS, Bundesagentur für Arbeit, Bundesbank, Eurostat, BAMF, ministries, bundeshaushalt.de, gesetze-im-internet.de, Bundesgesetzblatt, courts, Bundestag documents (dip.bundestag.de), UN agencies (UNHCR, WHO, OECD, IMF, World Bank).
+2. "wissenschaftlich": peer-reviewed studies, research institutes (DIW, ifo, IW, IAB, SWP, Max-Planck, Fraunhofer).
+3. "etablierte Medien": established news outlets and professional fact-checkers (dpa, tagesschau, FAZ, SZ, Spiegel, Zeit, Reuters, AFP, CORRECTIV).
+4. "sonstige": everything else (Wikipedia, blogs, lobby groups, party websites) — only as a pointer to a better source, never as the only basis for "bestätigt" or "widerlegt".
+Search for a tier-1 source first; go down the list only if none exists.
+
+RULES:
+- The speech date is the reference: judge against what was known on that date. Ignore data published after the speech date (if only later data exists, say so and lower the confidence). Official figures get revised; a claim that matched the figures of its time is "bestätigt".
+- Tolerance: the precision the speaker used ("rund", "über", "fast", rounding).
+- Evidence strictly per claim id: never use evidence of one claim for another.
+- Claims with several parts: "bestätigt" only if all parts hold; "ungenau" if the core holds but a part is off or unsourced.
+- If you cannot find a reputable source: "nicht prüfbar". Never guess. Cite only pages that you actually found.
+- Opinions or predictions that slipped through: "nicht prüfbar" with a note.
+
+At the END of each result, be transparent: give "confidence" (0–100 %) = how sure you are that your suggested verdict is right, judging your own research self-critically (source tier, whether the source matches the claim's time and definition, whether you actually read the number in the source, ambiguities). Explain it in "confidence_reason". Typical: official source read directly, exact match → 85–95; only media or Wikipedia → at most 60; conflicting or later data → at most 40.
 
 Return one result per claim id:
-{"results":[{"id":"<id>","verdict":"bestätigt|ungenau|widerlegt|nicht prüfbar","value":"<what the source says, with reference period>","source_title":"<source>","source_url":"<url>","note":"<one or two neutral German sentences explaining the verdict>"}]}"#;
+{"results":[{"id":"<id>","verdict":"bestätigt|ungenau|widerlegt|nicht prüfbar","value":"<what the best source says, with reference period>","sources":[{"title":"","url":"","publisher":"","tier":"amtlich|wissenschaftlich|etablierte Medien|sonstige","published":"<date or period>"}],"note":"<two or three neutral German sentences explaining the verdict>","confidence":<0-100>,"confidence_reason":"<one or two German sentences, self-critical>"}]}"#;
 
-const VERIFY_SCHEMA: &str = r#"{"type":"object","properties":{"results":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"verdict":{"type":"string","enum":["bestätigt","ungenau","widerlegt","nicht prüfbar"]},"value":{"type":"string"},"source_title":{"type":"string"},"source_url":{"type":"string"},"note":{"type":"string"}},"required":["id","verdict","value","source_title","source_url","note"]}}},"required":["results"]}"#;
+const CHECK_SCHEMA: &str = r#"{"type":"object","properties":{"results":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"verdict":{"type":"string","enum":["bestätigt","ungenau","widerlegt","nicht prüfbar"]},"value":{"type":"string"},"sources":{"type":"array","items":{"type":"object","properties":{"title":{"type":"string"},"url":{"type":"string"},"publisher":{"type":"string"},"tier":{"type":"string","enum":["amtlich","wissenschaftlich","etablierte Medien","sonstige"]},"published":{"type":"string"}},"required":["title","url","publisher","tier","published"]}},"note":{"type":"string"},"confidence":{"type":"integer","minimum":0,"maximum":100},"confidence_reason":{"type":"string"}},"required":["id","verdict","value","sources","note","confidence","confidence_reason"]}}},"required":["results"]}"#;
 
-/// Tier C test: let `claude -p` (with WebSearch/WebFetch) draft verdict suggestions for the first
-/// `n` numeric claims of the reference run (`ref_model`/`ref_variant`), all in one call.
-/// Suggestions are stored in `claim_suggest` and shown in the review queue — never as verdicts.
-pub fn verify_cli(conn: &Connection, data_dir: &Path, model: &str, ref_model: &str, ref_variant: &str, n: usize) -> Result<()> {
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS claim_suggest (
-            claim_key TEXT NOT NULL, model TEXT NOT NULL, verdict TEXT NOT NULL, value TEXT, source_title TEXT,
-            source_url TEXT, note TEXT, created_at TEXT NOT NULL, PRIMARY KEY (claim_key, model)) WITHOUT ROWID;",
-    )?;
+const CHECK_TABLE: &str = "CREATE TABLE IF NOT EXISTS claim_check (
+    claim_key TEXT NOT NULL, model TEXT NOT NULL, version INTEGER NOT NULL,
+    verdict TEXT NOT NULL, value TEXT, sources TEXT NOT NULL, note TEXT,
+    confidence INTEGER, confidence_reason TEXT,
+    input_tokens INTEGER, output_tokens INTEGER, cost_equiv REAL, seconds REAL, turns INTEGER,
+    created_at TEXT NOT NULL, PRIMARY KEY (claim_key, model, version)) WITHOUT ROWID;";
+
+/// Tier C: `claude -p` with WebSearch/WebFetch drafts verdict suggestions (with sources ranked by
+/// reputation and a self-critical confidence) for the claims of the reference run. `per_call`
+/// claims of the same speech per call, `jobs` CLI processes in parallel; resumable. Results in
+/// `claim_check`; shown in the review queue as AI suggestions, never as verdicts.
+pub fn check_cli(conn: &Connection, data_dir: &Path, model: &str, ref_model: &str, ref_variant: &str, only_numeric: bool, limit: Option<usize>, per_call: usize, jobs: usize) -> Result<()> {
+    conn.execute_batch(CHECK_TABLE)?;
+    let mname = format!("claude-cli/{model}");
     let by_id: std::collections::HashMap<String, PilotSpeech> = sample(conn)?.into_iter().map(|s| (s.id.clone(), s)).collect();
     let mut st = conn.prepare("SELECT speech_id, reply FROM claim_pilot WHERE model = ?1 AND reasoning = ?2 AND prompt_version = ?3 ORDER BY speech_id")?;
     let rows: Vec<(String, String)> = st.query_map(params![ref_model, ref_variant, PROMPT_VERSION], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
-    let mut items = Vec::new();
+    let mut groups: Vec<Vec<(String, String, Value)>> = Vec::new();
+    let mut total = 0;
     for (sid, reply) in rows {
+        if !by_id.contains_key(&sid) {
+            continue;
+        }
         let v: Value = serde_json::from_str(&reply)?;
+        let mut todo = Vec::new();
         for (k, c) in v["claims"].as_array().cloned().unwrap_or_default().into_iter().enumerate() {
-            if c["num"] == true && by_id.contains_key(&sid) {
-                items.push((format!("{sid}#{k}"), sid.clone(), c));
+            let key = format!("{sid}#{k}");
+            let done: Option<i64> = conn
+                .query_row("SELECT 1 FROM claim_check WHERE claim_key = ?1 AND model = ?2 AND version = ?3", params![key, mname, CHECK_VERSION], |r| r.get(0))
+                .optional()?;
+            if done.is_none() && (!only_numeric || c["num"] == true || c["t"] == "statistik") {
+                todo.push((key, sid.clone(), c));
             }
         }
-    }
-    items.sort_by_key(|(key, _, _)| crate::llmjobs::fnv(&format!("verify:{key}")));
-    items.truncate(n);
-    let user: String = items
-        .iter()
-        .map(|(key, sid, c)| {
-            let s = &by_id[sid];
-            format!("id: {key}\nRede: {} ({}), {}\nZitat: {}\nBehauptung: {}\n\n", s.speaker, s.party, s.date, c["q"].as_str().unwrap_or(""), c["c"].as_str().unwrap_or(""))
-        })
-        .collect();
-    let r = crate::claudecli::run(
-        data_dir,
-        &crate::claudecli::CliCall { model, system: VERIFY_SYSTEM, user: &user, schema: VERIFY_SCHEMA, tools: "WebSearch,WebFetch", timeout: std::time::Duration::from_secs(1800) },
-    )?;
-    eprintln!(
-        "claude -p {model} verify: {} claims → {} in / {} out tokens, {} web searches, {} turns, {:.0} s, ≈ ${:.4} list-price equivalent",
-        items.len(), r.input_tokens, r.output_tokens, r.web_searches, r.turns, r.seconds, r.cost_equiv
-    );
-    let mname = format!("claude-cli/{model}");
-    for res in r.value["results"].as_array().cloned().unwrap_or_default() {
-        let key = res["id"].as_str().unwrap_or("");
-        if let Some((_, _, c)) = items.iter().find(|(k, _, _)| k == key) {
-            println!("- {}\n  {} | {} | {}\n  {}", c["c"].as_str().unwrap_or(""), res["verdict"], res["value"], res["source_url"], res["note"]);
-            conn.execute(
-                "INSERT OR REPLACE INTO claim_suggest VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![key, mname, res["verdict"].as_str(), res["value"].as_str(), res["source_title"].as_str(), res["source_url"].as_str(), res["note"].as_str(), crate::fetch::now_iso()],
-            )?;
+        for chunk in todo.chunks(per_call.max(1)) {
+            if limit.is_some_and(|l| total >= l) {
+                break;
+            }
+            total += chunk.len();
+            groups.push(chunk.to_vec());
         }
+    }
+    eprintln!("claims check: {total} claims in {} calls, {jobs} parallel ({mname}, check v{CHECK_VERSION})", groups.len());
+    let queue = std::sync::Mutex::new(groups.into_iter());
+    let (tx, rx) = std::sync::mpsc::channel::<(Vec<(String, String, Value)>, Result<crate::claudecli::CliReply>)>();
+    std::thread::scope(|scope| -> Result<()> {
+        for _ in 0..jobs.max(1) {
+            let (tx, queue, by_id) = (tx.clone(), &queue, &by_id);
+            scope.spawn(move || loop {
+                let Some(group) = queue.lock().unwrap().next() else { break };
+                let user: String = group
+                    .iter()
+                    .map(|(key, sid, c)| {
+                        let s = &by_id[sid];
+                        format!(
+                            "id: {key}\nDatum der Rede: {}\nRedner/in: {} ({}), Tagesordnungspunkt: {}\nZitat: {}\nBehauptung: {}\n\n",
+                            s.date, s.speaker, s.party, if s.top_title.is_empty() { "—" } else { &s.top_title },
+                            c["q"].as_str().unwrap_or(""), c["c"].as_str().unwrap_or("")
+                        )
+                    })
+                    .collect();
+                let r = crate::claudecli::run(
+                    data_dir,
+                    &crate::claudecli::CliCall { model, system: CHECK_SYSTEM, user: &user, schema: CHECK_SCHEMA, tools: "WebSearch,WebFetch", timeout: std::time::Duration::from_secs(1800) },
+                );
+                if tx.send((group, r)).is_err() {
+                    break;
+                }
+            });
+        }
+        drop(tx);
+        for (group, r) in rx {
+            let r = match r {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("  call failed ({} claims, retried on the next run): {e:#}", group.len());
+                    continue;
+                }
+            };
+            eprintln!("  {} claims → {} in / {} out tokens, {} turns, {:.0} s, ≈ ${:.3} equivalent", group.len(), r.input_tokens, r.output_tokens, r.turns, r.seconds, r.cost_equiv);
+            let n = group.len() as f64;
+            for res in r.value["results"].as_array().cloned().unwrap_or_default() {
+                let key = res["id"].as_str().unwrap_or("");
+                if !group.iter().any(|(k, _, _)| k == key) {
+                    continue;
+                }
+                println!("    {key}: {} ({} %)", res["verdict"].as_str().unwrap_or("?"), res["confidence"]);
+                conn.execute(
+                    "INSERT OR REPLACE INTO claim_check VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                    params![
+                        key, mname, CHECK_VERSION, res["verdict"].as_str(), res["value"].as_str(), res["sources"].to_string(), res["note"].as_str(),
+                        res["confidence"].as_i64(), res["confidence_reason"].as_str(), (r.input_tokens as f64 / n) as i64, (r.output_tokens as f64 / n) as i64,
+                        r.cost_equiv / n, r.seconds / n, r.turns as i64, crate::fetch::now_iso()
+                    ],
+                )?;
+            }
+        }
+        Ok(())
+    })?;
+    // Summary of all checks so far.
+    let mut st = conn.prepare("SELECT verdict, COUNT(*), AVG(confidence) FROM claim_check WHERE model = ?1 AND version = ?2 GROUP BY 1 ORDER BY 2 DESC")?;
+    for row in st.query_map(params![mname, CHECK_VERSION], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, Option<f64>>(2)?)))? {
+        let (v, n, c) = row?;
+        eprintln!("  {v:<14} {n:>4}  mean confidence {:.0} %", c.unwrap_or(0.0));
     }
     Ok(())
 }
@@ -482,14 +556,17 @@ pub fn estimate(conn: &Connection, model: &str, reasoning: &str, concurrency: f6
     }))
 }
 
-/// Tier C suggestion for a claim (from `claims verify`), if any.
+/// Tier C suggestion for a claim (from `claims check`), if any.
 fn suggestion(conn: &Connection, key: &str) -> Option<Value> {
     conn.query_row(
-        "SELECT model, verdict, value, source_title, source_url, note FROM claim_suggest WHERE claim_key = ?1 ORDER BY created_at DESC LIMIT 1",
+        "SELECT model, verdict, value, sources, note, confidence, confidence_reason, version FROM claim_check
+         WHERE claim_key = ?1 ORDER BY version DESC, created_at DESC LIMIT 1",
         [key],
         |r| {
+            let sources: String = r.get(3)?;
             Ok(json!({"model": r.get::<_, String>(0)?, "verdict": r.get::<_, String>(1)?, "value": r.get::<_, Option<String>>(2)?,
-                      "source_title": r.get::<_, Option<String>>(3)?, "source_url": r.get::<_, Option<String>>(4)?, "note": r.get::<_, Option<String>>(5)?}))
+                      "sources": serde_json::from_str::<Value>(&sources).unwrap_or(Value::Null), "note": r.get::<_, Option<String>>(4)?,
+                      "confidence": r.get::<_, Option<i64>>(5)?, "confidence_reason": r.get::<_, Option<String>>(6)?, "version": r.get::<_, i64>(7)?}))
         },
     )
     .ok()

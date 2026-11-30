@@ -116,6 +116,13 @@ pub struct SummaryOptions {
     /// Groups with fewer speakers are written to CSV but hidden in the console table.
     pub min_speakers: usize,
     pub bootstrap_iters: usize,
+    /// Group by bloc (Regierung / Opposition on the speech date) instead of party.
+    pub by_bloc: bool,
+}
+
+/// SQL expression for the analysis group: the party, or the bloc when `o.by_bloc`.
+pub fn group_expr(o: &SummaryOptions) -> String {
+    if o.by_bloc { crate::interactions::bloc_sql() } else { "s.party".to_string() }
 }
 
 /// Metric columns summarized per group: (column in `metrics`, display name, decimals).
@@ -201,12 +208,13 @@ pub fn population_where(o: &SummaryOptions) -> String {
     } else {
         "AND (s.role_kind IS NULL OR s.role_kind = 'regierung')"
     };
+    let bloc_filter = if o.by_bloc { format!("AND {} IS NOT NULL", crate::interactions::bloc_sql()) } else { String::new() };
     format!(
         "m.version = {METRICS_VERSION} AND s.chair_suspect = 0
            AND (s.source = 'bt-xml' OR NOT EXISTS (
                 SELECT 1 FROM speech x WHERE x.rede_id = s.rede_id AND x.source = 'bt-xml'))
            AND m.n_tokens >= {} AND s.party IS NOT NULL AND s.party NOT IN ({non_party})
-           {gov_filter} {wp_filter}",
+           {gov_filter} {wp_filter} {bloc_filter}",
         o.min_tokens
     )
 }
@@ -217,11 +225,12 @@ fn load_rows(conn: &Connection, o: &SummaryOptions) -> Result<Vec<Row>> {
         .map(|(c, _, _)| metric_column(c))
         .collect();
     let sql = format!(
-        "SELECT s.wahlperiode, s.party, COALESCE(s.speaker_id, s.speaker_name, s.id),
+        "SELECT s.wahlperiode, {}, COALESCE(s.speaker_id, s.speaker_name, s.id),
                 s.role_kind = 'regierung', m.n_tokens, {}
          FROM speech s JOIN metrics m ON m.speech_id = s.id
               LEFT JOIN metrics_emotion e ON e.speech_id = s.id AND e.version = {}
          WHERE {}",
+        group_expr(o),
         cols.join(", "),
         crate::emotion::EMOTION_VERSION,
         population_where(o)

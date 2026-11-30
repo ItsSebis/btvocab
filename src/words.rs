@@ -50,8 +50,9 @@ fn merge(mut a: Counts, b: Counts) -> Counts {
 
 pub fn distinctive(conn: &Connection, pop: &SummaryOptions, o: &WordsOptions) -> Result<Vec<PartyWords>> {
     let sql = format!(
-        "SELECT s.wahlperiode, s.party, s.text FROM speech s JOIN metrics m ON m.speech_id = s.id
+        "SELECT s.wahlperiode, {}, s.text FROM speech s JOIN metrics m ON m.speech_id = s.id
          WHERE {}",
+        crate::analyze::group_expr(pop),
         population_where(pop)
     );
     let mut groups: BTreeMap<(u16, String), Vec<String>> = BTreeMap::new();

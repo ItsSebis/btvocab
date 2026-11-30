@@ -60,6 +60,8 @@ const KNOWN = {
   // Small parties of the early Bundestag: neutral grey (too many for distinct colours), always labelled.
   Z: ['Zentrum', 'other'], 'GB/BHE': ['GB/BHE', 'other'], 'BHE-DG': ['BHE', 'other'], 'DP/DPB': ['DP', 'other'],
   fraktionslos: ['fraktionslos', 'fl'],
+  // Pooled blocs (coalition on the speech date).
+  Regierung: ['Regierung', 'gov'], Opposition: ['Opposition', 'opp'],
 };
 let ORDER = [];
 export function setPartyOrder(o) { ORDER = o || []; }

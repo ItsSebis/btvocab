@@ -260,14 +260,24 @@ enum ClaimsCmd {
         #[arg(long, default_value_t = 5)]
         batch: usize,
     },
-    /// Tier C test: `claude -p` with web search drafts verdict suggestions for numeric claims of the
-    /// reference run (--model / --reasoning), all in one call. Suggestions only (table claim_suggest).
-    Verify {
+    /// Tier C: `claude -p` with web search drafts verdict suggestions (reputation-ranked sources,
+    /// self-critical confidence) for the claims of the reference run (--model / --reasoning).
+    /// Resumable; suggestions only (table claim_check).
+    Check {
         #[arg(long = "cli-model", default_value = "haiku")]
         cli_model: String,
-        /// Number of numeric claims.
-        #[arg(long, default_value_t = 6)]
-        n: usize,
+        /// Only numeric/statistical claims.
+        #[arg(long)]
+        numeric: bool,
+        /// Stop after this many claims.
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Claims (of the same speech) per call.
+        #[arg(long, default_value_t = 3)]
+        per_call: usize,
+        /// Parallel claude processes.
+        #[arg(long, default_value_t = 3)]
+        jobs: usize,
     },
 }
 
@@ -417,6 +427,7 @@ fn main() -> Result<()> {
                 exclude_government,
                 min_speakers,
                 bootstrap_iters: bootstrap,
+                by_bloc: false,
             };
             let groups = analyze::summarize(&conn, &opts)?;
             let out = out.unwrap_or_else(|| cli.data_dir.join("summary.csv"));
@@ -443,6 +454,7 @@ fn main() -> Result<()> {
                 exclude_government,
                 min_speakers: 0,
                 bootstrap_iters: 0,
+                by_bloc: false,
             };
             let wo = words::WordsOptions {
                 top_n: top,
@@ -533,8 +545,8 @@ fn main() -> Result<()> {
                     (format!("claude-cli/{cli_model}"), format!("batch{batch}"))
                 }
                 ClaimsCmd::Estimate => (model, reasoning),
-                ClaimsCmd::Verify { cli_model, n } => {
-                    claims::verify_cli(&conn, &cli.data_dir, &cli_model, &model, &reasoning, n)?;
+                ClaimsCmd::Check { cli_model, numeric, limit, per_call, jobs } => {
+                    claims::check_cli(&conn, &cli.data_dir, &cli_model, &model, &reasoning, numeric, limit, per_call, jobs)?;
                     (model, reasoning)
                 }
             };
@@ -580,6 +592,7 @@ fn main() -> Result<()> {
                 exclude_government: false,
                 min_speakers: 0,
                 bootstrap_iters: 0,
+                by_bloc: false,
             };
             let it = interactions::compute(&conn, &pop)?;
             let out = out.unwrap_or_else(|| cli.data_dir.join("interactions.csv"));
@@ -627,6 +640,7 @@ fn main() -> Result<()> {
                 exclude_government,
                 min_speakers: 5,
                 bootstrap_iters: 1000,
+                by_bloc: false,
             };
             let groups = analyze::summarize(&conn, &opts)?;
             let wo = words::WordsOptions {

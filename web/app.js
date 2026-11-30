@@ -221,6 +221,20 @@ function drawTrend(box, wps, series, met) {
   });
 }
 
+/* ---------- government vs opposition, pooled ---------- */
+const BLOCS = ['Regierung', 'Opposition'];
+const BLOC_NOTE = 'Gepoolt: alle Reden der Fraktionen, die am Tag der Rede die Bundesregierung trugen, gegen alle Reden der übrigen Fraktionen (ohne Fraktionslose). Wechselt eine Fraktion die Seite, zählt jede Rede nach ihrem Datum. Mittelwert über Redende mit 95-%-Konfidenzintervall.';
+const blocGroups = (pop) => ((SUM.blocs || {})[pop] || []);
+function blocInsight(wp, met) {
+  const gs = blocGroups('all').filter((g) => g.wp === wp && g.m[met.key]);
+  const R = gs.find((g) => g.party === 'Regierung'), O = gs.find((g) => g.party === 'Opposition');
+  if (!R || !O) return null;
+  const d = met.decimals, r = R.m[met.key], o = O.m[met.key], clear = r.hi < o.lo || o.hi < r.lo;
+  return h('li', {}, h('b', { text: `Regierung gegen Opposition, ${wp}. WP: ` }),
+    `${met.label} ${fmt(r.est, d)} bei den Regierungsfraktionen gegen ${fmt(o.est, d)} bei der Opposition (alle Reden zusammengefasst). `,
+    clear ? 'Der Unterschied ist größer als die statistische Unsicherheit.' : 'Der Unterschied liegt innerhalb der statistischen Unsicherheit.');
+}
+
 /* ---------- page: Überblick ---------- */
 function extremes(gs, met) {
   const r = gs.filter((g) => g.m[met.key] && !unsure(g)).sort((a, b) => b.m[met.key].est - a.m[met.key].est);
@@ -268,7 +282,7 @@ async function pageOverview(v) {
       tile('Zwischenrufe & Kommentare', fmt(META.comments)),
       tile('Letzte Sitzung', last ? last.split('-').reverse().join('.') : '–')),
     h('h2', { text: 'Auf einen Blick' }),
-    h('ul', { class: 'insights' }, insightFor(gsLatest, mk, latest), read ? insightFor(gsLatest, read, latest) : null, govInsight(gsLatest, latest)),
+    h('ul', { class: 'insights' }, insightFor(gsLatest, mk, latest), read ? insightFor(gsLatest, read, latest) : null, blocInsight(latest, mk), govInsight(gsLatest, latest)),
     h('h2', { text: `${mk.label} in der ${latest}. Wahlperiode` }),
     h('p', { class: 'sub', text: `Mittelwert der Redenden je Fraktion mit 95-%-Konfidenzintervall; alle Reden; nur Fraktionen mit mindestens ${MIN_SPK} Redenden, ohne Fraktionslose. ${mk.hint ? mk.hint[0].toUpperCase() + mk.hint.slice(1) + '.' : ''}` }),
     govLine(latest, gsLatest.filter((g) => !unsure(g)).map((g) => g.party)),
@@ -350,11 +364,25 @@ async function pageMetrics(v, params) {
     const panels = sel.slice().reverse().map((wp) => ({ wp, box: h('div', { class: 'chart' }), gs: gs.filter((g) => g.wp === wp) })).filter((p) => p.gs.length);
     const allSeries = trendSeries(gs, met), series = st.small ? allSeries : longRun(allSeries);
     const trendBox = h('div', { class: 'chart' });
+    const bgs = blocGroups(st.pop).filter((g) => sel.includes(g.wp) && g.m[met.key]);
+    const bSeries = trendSeries(bgs, met).filter((se) => BLOCS.includes(se.party));
+    const blocBox = bSeries.length === 2 ? h('div', { class: 'chart' }) : null;
     const anySmall = gs.some(unsure);
     put(content, 
       h('p', { class: 'metric-desc' }, h('b', { text: met.label + '. ' }), met.description),
       ['mtld', 'hdd', ...STYLE_KEYS].includes(met.key) ? explainer(met.key) : null,
       isEmotion(met.key) ? emotionNote() : null,
+      blocBox ? [
+        h('h2', { text: 'Regierung gegen Opposition' }),
+        h('p', { class: 'sub', text: BLOC_NOTE + ` ${POPS[st.pop] || st.pop}.` }),
+        legend(BLOCS),
+        blocBox,
+        h('details', { class: 'tbl' }, h('summary', { text: 'Tabelle Regierung / Opposition' }),
+          table(`${met.label} – Regierung gegen Opposition, ${POPS[st.pop] || st.pop}`,
+            [{ label: 'WP' }, { label: 'Block' }, { label: 'Wert', right: true }, { label: '95-%-KI', right: true }, { label: 'Redende', right: true }, { label: 'Reden', right: true }],
+            sel.slice().reverse().flatMap((wp) => BLOCS.map((b) => bgs.find((g) => g.wp === wp && g.party === b)).filter(Boolean)
+              .map((g) => [`${g.wp}.`, g.party, fmt(g.m[met.key].est, met.decimals), range(g.m[met.key].lo, g.m[met.key].hi, met.decimals), fmt(g.speakers), fmt(g.speeches)])))),
+      ] : null,
       h('h2', { text: 'Nach Wahlperiode' }),
       h('p', { class: 'sub', text: `${POPS[st.pop] || st.pop}${st.pop === 'mps' ? ' (ohne Reden von Regierungsmitgliedern)' : ''}. Sortiert nach Wert; alle Felder teilen dieselbe Achse. Rechts der Mittelwert.` }),
       h('div', { class: 'multiples' }, panels.map((p) => h('div', { class: 'panel' },
@@ -375,6 +403,7 @@ async function pageMetrics(v, params) {
     draw = () => {
       for (const p of panels) dotPlot(p.box, { rows: dotRows(p.gs, met), domain: dom, dec: met.decimals, aria: `${met.label} je Fraktion, ${p.wp}. Wahlperiode` });
       drawTrend(trendBox, sel, series, met);
+      if (blocBox) drawTrend(blocBox, sel.filter((w) => bSeries.some((se) => se.pts.has(w))), bSeries, met);
     };
     draw();
   }
@@ -397,13 +426,17 @@ async function pageWords(v, params) {
       h('p', { class: 'prose note', text: 'Wörter werden kleingeschrieben und gegenderte Formen (z. B. „Bürger:innen“) zusammengeführt. Typische Wörter spiegeln vor allem Themen und Rollen wider (etwa Anreden in Regierungsreden) – nicht Wortschatzgröße.' })));
 
   function build() {
-    const byP = W.wps[st.wp];
-    const parties = sortParties(Object.keys(byP));
-    if (!parties.includes(st.p)) st.p = parties[0];
+    const blocsW = (W.blocs || {})[st.wp] || {};
+    const byP = { ...W.wps[st.wp], ...blocsW };
+    const parties = sortParties(Object.keys(W.wps[st.wp]));
+    const blocKeys = BLOCS.filter((b) => blocsW[b]);
+    const isBloc = blocKeys.includes(st.p);
+    if (!parties.includes(st.p) && !isBloc) st.p = parties[0];
     writeParams('/woerter', { wp: st.wp, p: st.p, n: st.n === 20 ? null : st.n });
     put(ctl, 
       radioChips('Wahlperiode', 'wp', wps.map((w) => [w, `${w}.`]), st.wp, (x) => { st.wp = +x; build(); }),
       radioChips('Fraktion', 'party', parties.map((p) => [p, [short(p), roleBadge(p, st.wp)]]), st.p, (x) => { st.p = x; build(); }, color),
+      blocKeys.length === 2 ? radioChips('oder gepoolt', 'bloc', blocKeys.map((b) => [b, b]), st.p, (x) => { st.p = x; build(); }, color) : null,
       selectCtl('Anzahl', [[10, '10 Wörter'], [20, '20 Wörter'], [40, '40 Wörter']], st.n, (x) => { st.n = +x; build(); }));
     const d = byP[st.p], idx = Object.fromEntries(W.fields.map((f, i) => [f, i]));
     const row = (r) => ({ word: r[idx.word], z: r[idx.zeta], cp: r[idx.count_party], cr: r[idx.count_rest] });
@@ -419,10 +452,12 @@ async function pageWords(v, params) {
     put(content, 
       h('h2', { text: `${name} in der ${st.wp}. Wahlperiode` }),
       govLine(st.wp, parties),
-      h('p', { class: 'sub', text: `${fmt(d.tokens)} Wörter in Reden der Fraktion. Balkenlänge = Betrag des z-Werts; Häufigkeiten im Tooltip und in der Tabelle.` }),
+      h('p', { class: 'sub', text: isBloc
+        ? `Alle Reden der ${st.p === 'Regierung' ? 'Regierungsfraktionen' : 'Oppositionsfraktionen'} zusammen (Koalition am Tag der Rede, ohne Fraktionslose) gegen die der ${st.p === 'Regierung' ? 'Opposition' : 'Regierungsfraktionen'}: ${fmt(d.tokens)} Wörter. Balkenlänge = Betrag des z-Werts.`
+        : `${fmt(d.tokens)} Wörter in Reden der Fraktion. Balkenlänge = Betrag des z-Werts; Häufigkeiten im Tooltip und in der Tabelle.` }),
       h('div', { class: 'two-col' },
-        h('div', {}, h('h3', { text: 'Häufiger als bei anderen' }), b1),
-        h('div', {}, h('h3', { text: 'Seltener als bei anderen' }), b2)),
+        h('div', {}, h('h3', { text: isBloc ? `Häufiger als bei der ${st.p === 'Regierung' ? 'Opposition' : 'Regierung'}` : 'Häufiger als bei anderen' }), b1),
+        h('div', {}, h('h3', { text: isBloc ? `Seltener als bei der ${st.p === 'Regierung' ? 'Opposition' : 'Regierung'}` : 'Seltener als bei anderen' }), b2)),
       h('details', { class: 'tbl' }, h('summary', { text: 'Tabelle' }),
         table(`Typische Wörter: ${st.p}, ${st.wp}. WP`,
           [{ label: 'Wort' }, { label: 'Richtung' }, { label: 'z-Wert', right: true }, { label: `Anzahl ${name}`, right: true }, { label: 'Anzahl übrige', right: true }],
@@ -481,6 +516,17 @@ async function pageInteraction(v, params) {
     let max = 0;
     for (const r of parties) for (const c of parties) max = Math.max(max, get(r, c).v);
     const box = h('div', { class: 'chart' });
+    const B = (I.blocs || {})[st.wp];
+    const bBox = B && BLOCS.every((b) => B.speeches[b]) ? h('div', { class: 'chart' }) : null;
+    const bCells = new Map();
+    if (bBox) for (const c of B.cells[st.k] || []) bCells.set(c[fi.from] + '\u0000' + c[fi.to], c);
+    const bGet = (from, to) => {
+      const c = bCells.get(from + '\u0000' + to), w = c ? c[fi.whole] : 0, pa = c ? c[fi.partial] : 0;
+      const val = ((w + pa) / B.speeches[to]) * 100;
+      return { v: val, aria: `${kl} der ${from} bei Reden der ${to}: ${fmt(val, 1)} je 100 Reden`,
+        tip: () => [tipHead(`${kl}: ${from} bei Reden der ${to}`), tipRow(null, fmt(val, 1), 'je 100 Reden'), tipNote(`${fmt(w + pa)} Ereignisse · ${fmt(B.speeches[to])} Reden`)] };
+    };
+    const bMax = bBox ? Math.max(...BLOCS.flatMap((r) => BLOCS.map((c) => bGet(r, c).v)), 0.1) : 0;
     const step = (i) => fmt(((i / 8) ** 2) * max, max < 10 ? 1 : 0);
     put(content, 
       h('h2', { text: `${kl} in der ${st.wp}. Wahlperiode` }),
@@ -490,6 +536,11 @@ async function pageInteraction(v, params) {
         h('span', { class: 'bins' }, [0, 1, 2, 3, 4, 5, 6, 7].map((i) => h('i', { style: { background: `var(--seq-${i})` } }))),
         h('span', { text: `${fmt(max, max < 10 ? 1 : 0)} je 100 Reden (Wurzelskala, damit auch kleine Werte unterscheidbar bleiben)` })),
       box,
+      bBox ? [
+        h('h3', { class: 'bloc-h', text: `${kl}: Regierung gegen Opposition` }),
+        h('p', { class: 'sub', text: 'Alle Regierungsfraktionen bzw. alle Oppositionsfraktionen zusammengefasst (Koalition am Tag der Rede). Eine Reaktion mehrerer Fraktionen desselben Blocks („Beifall bei der CDU/CSU und der SPD“) zählt einmal. Je 100 Reden des redenden Blocks.' }),
+        bBox,
+      ] : null,
       h('p', { class: 'note', text: 'Das Protokoll unterscheidet, ob eine ganze Fraktion reagiert („Beifall bei der SPD“) oder nur einzelne Abgeordnete („Beifall bei Abgeordneten der SPD“). Beides zählt hier als ein Ereignis; die Aufteilung steht im Tooltip und in der Tabelle. Zwischenrufe einzelner Personen werden ihrer Fraktion zugeordnet.' }),
       hidden.length ? h('p', { class: 'note', text: `Ausgeblendet (weniger als ${MIN_SPEECHES} Reden in dieser Wahlperiode): ${hidden.map(short).join(', ')}.` }) : null,
       I.unclassified_share != null ? h('p', { class: 'note', text: `${pct(I.unclassified_share, 1)} der Kommentare im Protokoll ließen sich nicht automatisch einordnen und fehlen hier.` }) : null,
@@ -498,7 +549,10 @@ async function pageInteraction(v, params) {
           [{ label: 'Reaktion von' }, { label: 'Rede von' }, { label: 'je 100 Reden', right: true }, { label: 'ganze Fraktion', right: true }, { label: 'Teile', right: true }, { label: 'Reden', right: true }],
           parties.flatMap((r) => parties.map((c) => { const g = get(r, c); return [short(r), short(c), fmt(g.v, 1), fmt(g.w), fmt(g.pa), fmt(sp[c])]; }))),
         downloads('interactions.csv')));
-    draw = () => heatmap(box, { rows: parties, cols: parties, get, max, aria: `${kl} je 100 Reden: Zeilen reagierende Fraktion, Spalten redende Fraktion, ${st.wp}. Wahlperiode` });
+    draw = () => {
+      heatmap(box, { rows: parties, cols: parties, get, max, aria: `${kl} je 100 Reden: Zeilen reagierende Fraktion, Spalten redende Fraktion, ${st.wp}. Wahlperiode` });
+      if (bBox) heatmap(bBox, { rows: BLOCS, cols: BLOCS, get: bGet, max: bMax, aria: `${kl} je 100 Reden zwischen Regierung und Opposition, ${st.wp}. Wahlperiode` });
+    };
     draw();
   }
   build();
@@ -530,6 +584,7 @@ async function pageMethod(v) {
       h('dl', {}, mets.map((m) => [h('dt', {}, h('b', { text: m.label })), h('dd', { text: m.description })])),
       h('h2', { text: 'Regierung und Opposition' }),
       h('p', { text: 'Für jede Wahlperiode ist markiert, welche Fraktionen die Bundesregierung trugen („Reg.“). Wechselte die Koalition während der Wahlperiode, steht ein Stern („Reg.*“) und der Zeitraum, etwa „Regierung bis 11/2024“. Grundlage ist eine Tabelle der Koalitionen mit Datum (im Quellcode: config/coalitions.csv). Die wenigen Wochen einer geschäftsführenden Regierung zu Beginn einer Wahlperiode zählen nicht als Regierungszeit.' }),
+      h('p', { text: 'Gepoolter Vergleich „Regierung gegen Opposition“ (Kennzahlen, Emotionen, typische Wörter, Zwischenrufe, Faktencheck): Jede Rede wird nach der Koalition an ihrem Datum dem Regierungs- oder Oppositionsblock zugeordnet; Fraktionslose fehlen. Innerhalb eines Blocks wird wie bei den Fraktionen über Redende gemittelt, das Konfidenzintervall stammt aus einem Bootstrap über Redende. Reden von Regierungsmitgliedern zählen bei „Alle Reden“ zur Regierung, bei „Nur Abgeordnete“ fehlen sie.' }),
       h('h2', { text: 'Grundgesamtheiten' }),
       h('ul', {},
         h('li', { text: '„Alle Reden“: alle Reden von Mitgliedern einer Fraktion, auch wenn sie als Regierungsmitglied sprechen.' }),
@@ -612,6 +667,14 @@ async function pageTopics(v, params) {
         tipNote(`95-%-KI ${range(a[k].lo, a[k].hi, 2)}`), tipNote(`${fmt(a.speeches)} Reden mit Thema · ${fmt(a[k].n)} Redende`), tipNote(roleOf(a.party, st.wp).detail)],
     }));
     const negRows = adjRows('neg', 'negative Emotionswörter'), posRows = adjRows('pos', 'positive Emotionswörter');
+    const blocRows = (W.adjusted_blocs || []).filter((a) => BLOCS.includes(a.bloc));
+    const bRows = (k, lab) => blocRows.map((a) => ({
+      party: a.bloc, est: a[k].est, lo: a[k].lo, hi: a[k].hi, small: false, label: a.bloc,
+      aria: `${a.bloc}: ${fmt(a[k].est, 2)} ${lab} je 1.000 Wörter gegenüber dem Themendurchschnitt, 95-%-KI ${range(a[k].lo, a[k].hi, 2)}`,
+      tip: () => [tipHead(`${a.bloc} · ${st.wp}. WP`), tipRow(color(a.bloc), (a[k].est >= 0 ? '+' : '') + fmt(a[k].est, 2), `${lab} je 1.000 Wörter ggü. Themendurchschnitt`),
+        tipNote(`95-%-KI ${range(a[k].lo, a[k].hi, 2)}`), tipNote(`${fmt(a.speeches)} Reden · ${fmt(a[k].n)} Redende`)],
+    }));
+    const bNegBox = h('div', { class: 'chart' }), bPosBox = h('div', { class: 'chart' });
     const sym = (rows) => { const m = Math.max(0.5, ...rows.flatMap((r) => [Math.abs(r.lo), Math.abs(r.hi)])); return [-m, m]; };
     const negBox = h('div', { class: 'chart' }), posBox = h('div', { class: 'chart' }), hmBox = h('div', { class: 'chart hm' });
     const level = new Map(W.topics.map(([t, n, neg, pos]) => [t, { n, neg, pos }]));
@@ -628,6 +691,11 @@ async function pageTopics(v, params) {
       negBox,
       h('h2', { text: 'Positive Emotionen – im Vergleich zum selben Thema' }),
       posBox,
+      blocRows.length ? [
+        h('h2', { text: 'Regierung gegen Opposition' }),
+        h('p', { class: 'sub', text: 'Dieselbe themenbereinigte Abweichung, alle Regierungs- bzw. Oppositionsfraktionen zusammengefasst (Koalition am Tag der Rede, nur Abgeordnete).' }),
+        h('div', { class: 'two-col' }, h('div', {}, h('h3', { text: 'Negative Emotionen' }), bNegBox), h('div', {}, h('h3', { text: 'Positive Emotionen' }), bPosBox)),
+      ] : null,
       h('h2', { text: 'Negative Emotionswörter nach Thema' }),
       h('p', { class: 'note', text: `${pct(covOf(st.wp))} der Reden dieser Wahlperiode haben ein Thema.` }),
       h('p', { class: 'sub', text: `Je 1.000 Wörter; Themen sortiert nach dem Durchschnitt aller Fraktionen (oben = emotionalste Debatten). Leere Felder: weniger als ${MIN_CELL} Reden.` }),
@@ -649,6 +717,11 @@ async function pageTopics(v, params) {
     draw = () => {
       dotPlot(negBox, { rows: negRows, domain: sym(negRows), dec: 2, aria: `Negative Emotionswörter gegenüber dem Themendurchschnitt, ${st.wp}. Wahlperiode` });
       dotPlot(posBox, { rows: posRows, domain: sym(posRows), dec: 2, aria: `Positive Emotionswörter gegenüber dem Themendurchschnitt, ${st.wp}. Wahlperiode` });
+      if (blocRows.length) {
+        const bn = bRows('neg', 'negative Emotionswörter'), bp = bRows('pos', 'positive Emotionswörter');
+        dotPlot(bNegBox, { rows: bn, domain: sym(bn), dec: 2, aria: `Negative Emotionswörter, Regierung gegen Opposition, ${st.wp}. Wahlperiode` });
+        dotPlot(bPosBox, { rows: bp, domain: sym(bp), dec: 2, aria: `Positive Emotionswörter, Regierung gegen Opposition, ${st.wp}. Wahlperiode` });
+      }
       heatmap(hmBox, {
         rows: topics.map(tname), cols: hmParties, max: maxNeg,
         aria: `Negative Emotionswörter je 1.000 nach Thema (Zeilen) und Fraktion (Spalten), ${st.wp}. Wahlperiode`,

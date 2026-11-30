@@ -25,7 +25,6 @@ pub struct CliReply {
     pub cost_equiv: f64,
     pub seconds: f64,
     pub turns: u64,
-    pub web_searches: u64,
 }
 
 pub struct CliCall<'a> {
@@ -89,7 +88,6 @@ pub fn run(data_dir: &Path, c: &CliCall) -> Result<CliReply> {
         cost_equiv: v["total_cost_usd"].as_f64().unwrap_or(0.0),
         seconds,
         turns: v["num_turns"].as_u64().unwrap_or(0),
-        web_searches: u["server_tool_use"]["web_search_requests"].as_u64().unwrap_or(0),
     })
 }
 
