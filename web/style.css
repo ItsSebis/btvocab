@@ -268,25 +268,9 @@ dl dd { margin: 2px 0 0; color: var(--ink-2); }
 .claim-src, .claim-meta { color: var(--ink-2); }
 .claim-meta { font-size: 13px !important; margin-top: 8px !important; }
 .claim-meta .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; vertical-align: 0; }
-.queue { border: 1px solid var(--grid); border-radius: var(--radius); padding: 14px 16px; margin-top: 12px; }
-.qbar { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; font-size: 14px; color: var(--ink-2); }
-.qprog { flex: 1 1 160px; height: 6px; background: var(--surface-alt); border-radius: 3px; overflow: hidden; }
-.qprog i { display: block; height: 100%; background: var(--accent); }
-.qgrid { display: grid; gap: 8px 28px; grid-template-columns: 1fr; }
-@media (min-width: 820px) { .qgrid { grid-template-columns: 1fr 1fr; } }
-.qgrid h3 { margin-top: 16px; margin-bottom: 8px; }
-.qauto { margin: 0; font-size: 14px; }
-.qauto dt { margin-top: 6px; font-size: 13px; color: var(--ink-2); }
-.qauto dd { margin: 0; color: var(--ink); }
-.qform { display: grid; gap: 10px; }
-.field { display: grid; gap: 4px; font-size: 13px; color: var(--ink-2); }
-.field input, .field textarea { font: inherit; font-size: 15px; color: var(--ink); background: var(--surface); border: 1px solid var(--grid); border-radius: 6px; padding: 7px 10px; width: 100%; }
-.field.short input { max-width: 120px; }
-.qbtns { display: flex; flex-wrap: wrap; gap: 8px; }
 .btn { font: inherit; font-size: 14.5px; border: 1px solid var(--grid); background: var(--surface); color: var(--ink); border-radius: 6px; padding: 7px 14px; cursor: pointer; }
 .btn:hover { border-color: var(--ink-2); }
 .btn.primary { background: var(--ink); color: var(--surface); border-color: var(--ink); }
-.qmsg { color: var(--pc-spd); font-size: 14px; min-height: 1em; }
 .suggest { border: 1px dashed var(--grid); border-radius: var(--radius); padding: 10px 12px; font-size: 14px; }
 .suggest p { margin: 0 0 6px; overflow-wrap: anywhere; }
 .bloc-h { margin-top: 28px; }

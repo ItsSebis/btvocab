@@ -191,69 +191,6 @@ function alphaSection(A) {
     }));
 }
 
-/* ---------- review queue prototype (stored only in this browser) ---------- */
-const QKEY = 'btvocab-fc-review-v1';
-const loadQ = () => { try { return JSON.parse(localStorage.getItem(QKEY) || '{}'); } catch { return {}; } };
-const saveQ = (q) => { try { localStorage.setItem(QKEY, JSON.stringify(q)); } catch { /* private mode: keep in memory */ } };
-
-function reviewQueue(items) {
-  const state = loadQ();
-  let i = Math.max(0, items.findIndex((it) => !state[it.key]));
-  if (i < 0) i = 0;
-  const box = h('div', { class: 'queue' });
-  const csv = () => {
-    const rows = [['speech_id', 'claim', 'verdict', 'source_url', 'source_value', 'note', 'reviewer', 'second_reviewer', 'at']];
-    for (const it of items) { const r = state[it.key]; if (r) rows.push([it.s.id, it.c.c, r.verdict, r.url, r.value, r.note, r.reviewer, r.second ? 'ja' : 'nein', r.at]); }
-    const text = rows.map((r) => r.map((x) => `"${String(x ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
-    const a = h('a', { href: URL.createObjectURL(new Blob([text], { type: 'text/csv' })), download: 'pruefungen.csv' });
-    document.body.append(a); a.click(); a.remove();
-  };
-  function draw() {
-    const it = items[i], prev = state[it.key] || {};
-    const done = items.filter((x) => state[x.key]).length;
-    const verdicts = [['ok', 'Bestätigt'], ['vague', 'Ungenau'], ['wrong', 'Widerlegt'], ['na', 'Nicht prüfbar']];
-    const form = h('form', { class: 'qform', onsubmit: (e) => {
-      e.preventDefault();
-      const f = new FormData(form);
-      const verdict = f.get('verdict');
-      if (!verdict) { msg.textContent = 'Bitte ein Urteil wählen.'; return; }
-      if ((verdict === 'ok' || verdict === 'vague' || verdict === 'wrong') && !String(f.get('url')).trim()) { msg.textContent = 'Ein Urteil braucht eine zitierbare Quelle (Link).'; return; }
-      state[it.key] = { verdict, url: f.get('url'), value: f.get('value'), note: f.get('note'), reviewer: f.get('reviewer'), second: verdict === 'wrong', at: new Date().toISOString() };
-      saveQ(state);
-      i = (i + 1) % items.length; draw();
-    } },
-      h('fieldset', { class: 'ctl' }, h('legend', { text: 'Urteil' }),
-        h('div', { class: 'chips' }, verdicts.map(([v, l]) => h('label', { class: 'chip' },
-          h('input', { type: 'radio', name: 'verdict', value: v, checked: prev.verdict === v }), h('span', {}, l))))),
-      h('label', { class: 'field' }, h('span', { text: 'Quelle (Link zur Datenreihe oder zum Faktencheck)' }),
-        h('input', { name: 'url', type: 'url', placeholder: 'https://www-genesis.destatis.de/…', value: prev.url || '' })),
-      h('label', { class: 'field' }, h('span', { text: 'Wert laut Quelle (mit Stand/Bezugsjahr)' }),
-        h('input', { name: 'value', type: 'text', placeholder: 'z. B. 43,5 % (Mikrozensus 2022)', value: prev.value || '' })),
-      h('label', { class: 'field' }, h('span', { text: 'Begründung (erscheint öffentlich)' }),
-        h('textarea', { name: 'note', rows: 3, placeholder: 'Kurz und sachlich: was stimmt, was nicht, welche Toleranz gilt.' }, prev.note || '')),
-      h('label', { class: 'field short' }, h('span', { text: 'Kürzel Prüfer/in' }), h('input', { name: 'reviewer', type: 'text', value: prev.reviewer || '', maxlength: 8 })),
-      h('p', { class: 'note', text: '„Widerlegt“ geht automatisch an eine zweite Person (Vier-Augen-Prinzip) und löst vor Veröffentlichung eine Nachricht an das Abgeordnetenbüro aus.' }),
-      h('div', { class: 'qbtns' },
-        h('button', { type: 'submit', class: 'btn primary', text: 'Speichern & weiter' }),
-        h('button', { type: 'button', class: 'btn', text: 'Überspringen', onclick: () => { i = (i + 1) % items.length; draw(); } }),
-        h('button', { type: 'button', class: 'btn', text: `CSV exportieren (${done})`, onclick: csv })));
-    const msg = h('p', { class: 'qmsg', role: 'status' });
-    put(box,
-      h('div', { class: 'qbar' }, h('span', { text: `Behauptung ${i + 1} von ${items.length}` }), h('span', { text: `${done} geprüft` }),
-        h('div', { class: 'qprog' }, h('i', { style: { width: `${(done / items.length) * 100}%` } }))),
-      h('div', { class: 'qgrid' },
-        h('div', {},
-          h('h3', { text: 'Aussage' }), claimCard(it.c, it.s, state[it.key] ? state[it.key].verdict : 'review'),
-          h('h3', { text: 'Automatischer Abgleich (Ebene B)' }),
-          it.c.suggest ? suggestBox(it.c.suggest) : h('dl', { class: 'qauto' },
-            h('dt', { text: 'Mögliche Datenreihe' }), h('dd', { text: it.c.src || 'keine Zuordnung – manuell suchen' }),
-            h('dt', { text: 'KI-Vorschlag' }), h('dd', { text: '— für diese Aussage noch keiner' }))),
-        h('div', {}, h('h3', { text: 'Prüfung' }), form, msg)));
-  }
-  draw();
-  return box;
-}
-
 export async function pageFactcheck(v, load) {
   let P, A;
   try { P = await load('factcheck_pilot.json'); } catch { P = null; }
@@ -316,8 +253,6 @@ export async function pageFactcheck(v, load) {
       sel.length > shown.length ? h('p', { class: 'after-chart' }, h('button', { type: 'button', class: 'btn', text: `Alle ${sel.length} Behauptungen anzeigen`, onclick: () => { st.more = true; drawList(); } })) : null);
   };
   // Claims with an AI suggestion first, most confident first (fast human confirmation), then the rest.
-  const numeric = all.filter(({ c }) => c.t === 'statistik' || c.num);
-  const queueItems = [...numeric.filter(({ c }) => c.suggest).sort((a, b) => (b.c.suggest.confidence || 0) - (a.c.suggest.confidence || 0)), ...numeric.filter(({ c }) => !c.suggest)].slice(0, 12).map(({ c, s, k }) => ({ c, s, key: `${s.id}#${k}` }));
 
   // One row per measured backend / setting (primary first). WP 18–21 and monthly columns.
   const runLabel = (r) => {
@@ -367,10 +302,8 @@ export async function pageFactcheck(v, load) {
     h('div', { class: 'controls' }, chips('Fraktion', [['all', 'Alle'], ...sortParties([...new Set(sp.map((s) => s.party))]).map((p) => [p, short(p), color(p)])], st.party, (x) => { st.party = x; st.more = false; drawList(); })),
     list,
 
-    h('h2', { text: 'Prüfwarteschlange (Prototyp)' }),
-    h('p', { class: 'sub', text: 'So bearbeitet die Redaktion Zahlenbehauptungen. In dieser Vorschau wird nichts veröffentlicht oder übertragen: Eingaben bleiben nur in diesem Browser und lassen sich als CSV exportieren.' }),
-    queueItems.some((x) => x.c.suggest) ? h('p', { class: 'note', text: 'KI-Vorschläge: Das Modell hält sich an den Datenstand am Tag der Rede und schätzt seine Recherche ehrlich ein, etwa „PDF nicht lesbar“ oder „nur Suchausschnitt“. Die drei Vorschläge „widerlegt“ in diesem Test sind bei näherem Hinsehen zweifelhaft: einmal ein abgeleiteter statt abgelesener Indexwert, einmal eine Definitionsfrage, einmal ein einzelner Lokalzeitungsbeleg. Deshalb gilt: nur Recherchehilfe, Urteil immer durch Menschen.' }) : null,
-    reviewQueue(queueItems),
+    h('h2', { text: 'Wie geprüft wird' }),
+    h('p', { class: 'sub', text: 'Die KI-Vorschläge werden in einer internen Ansicht von Menschen durchgesehen: bestätigen, korrigieren (mit Quelle), als nicht prüfbar oder als falsch herausgezogen markieren. Das Ergebnis erscheint oben bei der jeweiligen Aussage als „Von Menschen geprüft“; alles andere bleibt als „Unbestätigt – KI-Vorschlag“ gekennzeichnet.' }),
 
     h('h2', { text: 'Aufwand und Kosten (gemessen)' }),
     h('p', { class: 'sub', text: `Jede Variante hat dieselben ${fmt(M.speeches)} Pilotreden (${fmt(M.words)} Wörter) bearbeitet; Tokens und Kosten sind gemessen und auf alle Reden hochgerechnet. Laufzeit bei ${fmt(P.concurrency)} parallelen Anfragen.` }),
