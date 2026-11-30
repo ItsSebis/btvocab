@@ -38,7 +38,7 @@ change):
      manual, or sample)
    - faith done → a check job for each claim that is asserted and `faithful = ja`
 
-   Faith therefore never runs on all 125k speeches, which would cost about as much as extraction.
+   Faith therefore never runs on all 62k eligible speeches, which would cost about as much as extraction.
 4. **[plan] Drawing the sample without faith-checking everything.** Within each party × WP
    stratum, rank the extracted claims by `hash(seed, claim_key)`. `claims enqueue` walks that
    order and queues faith jobs for the speeches of the top-ranked claims, until the stratum has
@@ -71,8 +71,8 @@ Changes this plan makes (Sebi agreed, 2026-11-30):
      copying the quote. We rebuild `q` from the speech text, so misquotes become impossible.
    - `src` is dropped, because the checker searches for sources anyway.
    - Keys are short, and v2's atomic claims and period fields stay.
-   - Expected gain: about 40–60 % lower extraction cost (WP 18–21 in about 25–30 nights instead
-     of 50).
+   - Expected gain: about 40–60 % lower extraction cost (WP 18–21: 62k speeches, 41M words, in
+     about 12–15 nights instead of about 25; spec §2 corrected for double-counted speeches).
    - It is scored in the same `claims gold-eval` as v1 and v2, so it adds no extra step. Claim
      keys stay `{speech_id}#{index}`.
 2. **Adaptive calibration (M6):**

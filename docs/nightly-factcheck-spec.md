@@ -23,15 +23,16 @@ Measured on this machine (Haiku via `claude -p`, list-price equivalent from `tot
 
 | Stage | Unit | Measured per unit | Scope WP 18–21¹ | Total |
 |---|---|---|---|---|
-| Extraction (prompt v1/v2, batch 5) | 1,000 words | $0.0031, 16 s | 84 M words, ≈ 125k speeches | ≈ $260, ≈ 365 h |
+| Extraction (prompt v1/v2, batch 5) | 1,000 words | $0.0031, 16 s | 41 M words, ≈ 62k speeches² | ≈ $126, ≈ 180 h |
 | Faithfulness (1 call per speech, no tools) | speech | $0.002, 13 s | only speeches with check candidates | small |
 | Check v5 (WebSearch/WebFetch, 1 claim/call) | claim | $0.063, 49 s, 66k input tokens | ≈ 650–850k claims | ≈ $45k, ≈ 10,000 h |
 
 ¹ Debate speeches with 300–2,500 words, before excluding ministers.
+² Corrected 2026-11-30: the first estimate (84 M words, 125k speeches) counted WP 18–20 twice (Zenodo and XML copies of the same speech). The queue's eligibility filter gives 61,896 speeches.
 
 What this means:
 
-- **Extracting the full corpus is feasible** in roughly 1–2 months of nights. That yields fact
+- **Extracting the full corpus is feasible** in roughly 4 weeks of nights (≈ 2 weeks with extraction v3, plan §0a). That yields fact
   density for everything, which is the metric we can always publish.
 - **Checking every claim is not feasible.** At 100–150 checks per night it would take about 15
   years.
@@ -228,7 +229,7 @@ $20 of sequential work):
 
 | Work | Per night | Time needed |
 |---|---|---|
-| Extraction | $5 ≈ 1.6M words ≈ 2,400 speeches | WP 18–21 in ≈ 50 nights |
+| Extraction | $5 ≈ 1.6M words ≈ 2,400 speeches | WP 18–21 in ≈ 25 nights |
 | Checks | $5 ≈ 80 | the 3,600-claim sample in ≈ 45 nights |
 
 Weekly upkeep (new speeches) is about 70 checks plus less than one night of extraction. Checks get
