@@ -695,6 +695,8 @@ fn main() -> Result<()> {
             let mut conn = db::open(&db::db_path(&cli.data_dir))?;
             analyze::compute(&mut conn)?;
             let model = model.unwrap_or_else(llm::default_model);
+            // The cost estimate below is fitted on the fixed pilot sample only.
+            let mut estimate_set = true;
             let (model, reasoning) = match cmd {
                 ClaimsCmd::Enqueue { speech } => {
                     nightly::request_speeches(&conn, &speech)?;
@@ -705,16 +707,18 @@ fn main() -> Result<()> {
                     return Ok(());
                 }
                 ClaimsCmd::Pilot { limit, set } => {
-                    let set = claims::speech_set(&conn, &set)?;
+                    let (set_name, set) = (set.clone(), claims::speech_set(&conn, &set)?);
                     let mut client = llm_client(&cli.data_dir, 1.0, &reasoning)?;
                     let n = claims::run(&conn, &mut client, &model, &reasoning, limit, &set)?;
                     eprintln!("claims pilot: {n} new requests");
+                    estimate_set = set_name == "pilot";
                     (model, reasoning)
                 }
                 ClaimsCmd::Cli { cli_model, batch, set } => {
-                    let set = claims::speech_set(&conn, &set)?;
+                    let (set_name, set) = (set.clone(), claims::speech_set(&conn, &set)?);
                     let n = claims::run_cli(&conn, &cli.data_dir, &cli_model, batch, &set)?;
                     eprintln!("claims cli: {n} speeches labelled");
+                    estimate_set = set_name == "pilot";
                     (format!("claude-cli/{cli_model}"), format!("batch{batch}"))
                 }
                 ClaimsCmd::Estimate => (model, reasoning),
@@ -773,6 +777,10 @@ fn main() -> Result<()> {
                     return Ok(());
                 }
             };
+            if !estimate_set {
+                eprintln!("claims: cost estimate (claims_pilot.json) skipped — it is based on the pilot sample only");
+                return Ok(());
+            }
             let mut v = claims::estimate(&conn, &model, &reasoning, concurrency)?;
             // Other models / settings measured on the same speeches: estimates only (for comparison).
             let mut alt = Vec::new();

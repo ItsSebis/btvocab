@@ -1420,10 +1420,20 @@ pub fn gold_eval(conn: &Connection, labels: &Path) -> Result<()> {
 }
 
 /// All measured (model, variant) runs of the current prompt version.
+/// Model / setting runs with results on the fixed pilot sample (runs on other speech sets,
+/// e.g. `--set gold`, cannot be compared by `estimate`).
 pub fn runs(conn: &Connection) -> Result<Vec<(String, String)>> {
     conn.execute_batch(SCHEMA)?;
-    let mut st = conn.prepare("SELECT DISTINCT model, reasoning FROM claim_pilot WHERE prompt_version = ?1 ORDER BY 1, 2")?;
-    Ok(st.query_map([prompt_version()], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
+    let pilot: std::collections::HashSet<String> = sample(conn)?.into_iter().map(|s| s.id).collect();
+    let mut st = conn.prepare("SELECT model, reasoning, speech_id FROM claim_pilot WHERE prompt_version = ?1 ORDER BY 1, 2")?;
+    let mut out: Vec<(String, String)> = Vec::new();
+    for row in st.query_map([prompt_version()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))? {
+        let (m, r, id) = row?;
+        if pilot.contains(&id) && out.last() != Some(&(m.clone(), r.clone())) {
+            out.push((m, r));
+        }
+    }
+    Ok(out)
 }
 
 fn human(secs: f64) -> String {
