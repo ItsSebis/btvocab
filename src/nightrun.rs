@@ -1,0 +1,809 @@
+//! The night runner (`btvocab night run`): works through the job queue of `nightly.rs` one job at a
+//! time, inside a time window and a budget, and stops cleanly (docs/nightly-factcheck-spec.md §5,
+//! docs/nightly-implementation-plan.md M4).
+//!
+//! Stop conditions, checked before every job (first match ends the night): shutdown signal, window
+//! end, night budget, weekly cap, queue empty, window end for the next job's expected duration
+//! (2 × median), user active until window end. After a job: usage-limit hit, failure rate > 20 %.
+//! A running job is never interrupted by the runner itself; on SIGTERM it finishes (systemd unit
+//! uses KillMode=mixed) and jobs killed anyway go back to pending at the next start.
+//!
+//! Time, the process table and the job execution are traits, so the stop logic is tested with a
+//! fake clock and a fake executor.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::Value;
+
+use crate::claims::{self, JobUsage, PilotSpeech};
+use crate::nightly::{self, Config, Spend, Task};
+
+/// Set by the SIGTERM/SIGINT handler; the loop stops before the next job.
+pub static STOP: AtomicBool = AtomicBool::new(false);
+
+const PAUSE_POLL: Duration = Duration::from_secs(300);
+const MIN_JOBS_FOR_ERROR_RATE: u32 = 10;
+const MAX_FAILURE_RATE: f64 = 0.2;
+
+pub trait Clock {
+    fn now(&self) -> jiff::ZonedDateTime;
+    fn sleep(&self, d: Duration);
+}
+
+pub struct SystemClock;
+impl Clock for SystemClock {
+    fn now(&self) -> jiff::ZonedDateTime {
+        jiff::ZonedDateTime::now()
+    }
+    fn sleep(&self, d: Duration) {
+        // Sleep in short steps so a shutdown signal is noticed quickly.
+        let end = std::time::Instant::now() + d;
+        while std::time::Instant::now() < end && !STOP.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_secs(1).min(end - std::time::Instant::now()));
+        }
+    }
+}
+
+/// Is somebody using Claude interactively on this machine?
+pub trait ActiveProbe {
+    fn active(&self) -> bool;
+}
+
+/// Any process named `claude` that is not a descendant of this runner (spec §5.2).
+pub struct ProcProbe;
+impl ActiveProbe for ProcProbe {
+    fn active(&self) -> bool {
+        !foreign_claude_pids(std::process::id()).is_empty()
+    }
+}
+
+/// Pids of `claude` processes that are not descendants of `own`.
+pub fn foreign_claude_pids(own: u32) -> Vec<u32> {
+    let mut parent = std::collections::HashMap::new();
+    let mut claude = Vec::new();
+    let Ok(dir) = std::fs::read_dir("/proc") else { return vec![] };
+    for e in dir.flatten() {
+        let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else { continue };
+        let Ok(stat) = std::fs::read_to_string(e.path().join("stat")) else { continue };
+        let Some((comm, ppid)) = parse_stat(&stat) else { continue };
+        parent.insert(pid, ppid);
+        if comm == "claude" {
+            claude.push(pid);
+        }
+    }
+    claude.into_iter().filter(|&p| !descends_from(p, own, &parent)).collect()
+}
+
+/// (comm, ppid) from a `/proc/<pid>/stat` line. comm is in parentheses and may contain spaces.
+pub fn parse_stat(stat: &str) -> Option<(&str, u32)> {
+    let (open, close) = (stat.find('(')?, stat.rfind(')')?);
+    let comm = &stat[open + 1..close];
+    let ppid = stat[close + 1..].split_whitespace().nth(1)?.parse().ok()?;
+    Some((comm, ppid))
+}
+
+fn descends_from(mut pid: u32, ancestor: u32, parent: &std::collections::HashMap<u32, u32>) -> bool {
+    for _ in 0..64 {
+        if pid == ancestor {
+            return true;
+        }
+        match parent.get(&pid) {
+            Some(&p) if p != 0 && p != pid => pid = p,
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// Runs one task. Returns the usage and the items that produced a result (speech ids for
+/// extraction; the speech id / claim key for faith / check, or nothing if the reply lacked it).
+pub trait Executor {
+    fn run(&mut self, conn: &Connection, cfg: &Config, task: &Task) -> Result<(JobUsage, Vec<String>)>;
+}
+
+pub struct ClaudeExecutor {
+    pub data_dir: PathBuf,
+}
+
+impl Executor for ClaudeExecutor {
+    fn run(&mut self, conn: &Connection, cfg: &Config, task: &Task) -> Result<(JobUsage, Vec<String>)> {
+        let p = cfg.pipeline();
+        match task {
+            Task::Extract { speech_ids, .. } => {
+                let speeches = claims::speeches_by_id(conn, speech_ids)?;
+                claims::extract_job(conn, &self.data_dir, &p, &speeches)
+            }
+            Task::Faith { speech_id, .. } => {
+                let s = one_speech(conn, speech_id)?;
+                let u = claims::faith_job(conn, &self.data_dir, &p, &s)?;
+                let ok = faith_complete(conn, cfg, speech_id)?;
+                Ok((u, if ok { vec![speech_id.clone()] } else { vec![] }))
+            }
+            Task::Check { speech_id, claim_key, .. } => {
+                let s = one_speech(conn, speech_id)?;
+                let u = claims::check_job(conn, &self.data_dir, &p, &s, claim_key)?;
+                let ok: bool = conn.query_row(
+                    "SELECT COUNT(*) > 0 FROM claim_check WHERE claim_key = ?1 AND model = ?2 AND version = ?3",
+                    params![claim_key, format!("claude-cli/{}", cfg.check_model), cfg.check_version],
+                    |r| r.get(0),
+                )?;
+                Ok((u, if ok { vec![claim_key.clone()] } else { vec![] }))
+            }
+        }
+    }
+}
+
+fn one_speech(conn: &Connection, id: &str) -> Result<PilotSpeech> {
+    claims::speeches_by_id(conn, &[id.to_string()])?.into_iter().next().with_context(|| format!("speech {id} not found"))
+}
+
+/// Every extracted claim of the speech has a faithfulness verdict for the current pipeline.
+fn faith_complete(conn: &Connection, cfg: &Config, speech_id: &str) -> Result<bool> {
+    let p = cfg.pipeline();
+    let reply: Option<String> = conn
+        .query_row(
+            "SELECT reply FROM claim_pilot WHERE speech_id = ?1 AND model = ?2 AND reasoning = ?3 AND prompt_version = ?4",
+            params![speech_id, p.ref_model(), p.ref_variant(), p.prompt_version],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(reply) = reply else { return Ok(false) };
+    let n = serde_json::from_str::<Value>(&reply)?["claims"].as_array().map_or(0, |a| a.len()) as i64;
+    let judged: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM claim_faith WHERE claim_key LIKE ?1 || '#%' AND ref_model = ?2 AND ref_variant = ?3
+           AND prompt_version = ?4 AND model = ?5",
+        params![speech_id, p.ref_model(), p.ref_variant(), p.prompt_version, format!("claude-cli/{}", cfg.faith_model)],
+        |r| r.get(0),
+    )?;
+    Ok(judged >= n)
+}
+
+/// One-night overrides from `night run` flags (spec §5.1a).
+#[derive(Debug, Default, Clone)]
+pub struct Overrides {
+    pub until: Option<String>,
+    pub budget: Option<f64>,
+    pub weekly_cap: Option<f64>,
+}
+
+impl Overrides {
+    fn apply(&self, mut c: Config) -> Config {
+        if let Some(u) = &self.until {
+            c.until_hhmm = u.clone();
+        }
+        if let Some(b) = self.budget {
+            c.budget = b;
+        }
+        if let Some(w) = self.weekly_cap {
+            c.weekly_cap = w;
+        }
+        c
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunSummary {
+    pub run_id: i64,
+    pub stop_reason: String,
+    pub calls: u32,
+    pub cost_equiv: f64,
+    pub done: [u32; 3],
+    pub failed: u32,
+    pub limit_message: Option<String>,
+}
+
+const RUN_COLUMNS: &[(&str, &str)] = &[("cli_version", "TEXT"), ("paused_seconds", "REAL")];
+
+pub fn ensure_tables(conn: &Connection) -> Result<()> {
+    nightly::ensure_tables(conn)?;
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS night_pause (run_id INTEGER NOT NULL, started_at TEXT NOT NULL, ended_at TEXT, seconds REAL);",
+    )?;
+    for (col, ty) in RUN_COLUMNS {
+        let has: bool =
+            conn.query_row("SELECT COUNT(*) > 0 FROM pragma_table_info('night_run') WHERE name = ?1", [col], |r| r.get(0))?;
+        if !has {
+            conn.execute_batch(&format!("ALTER TABLE night_run ADD COLUMN {col} {ty}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn utc_iso(z: &jiff::ZonedDateTime) -> String {
+    z.timestamp().strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+/// First occurrence of `hhmm` (local time of `start`) strictly after `start`.
+pub fn deadline(start: &jiff::ZonedDateTime, hhmm: &str) -> Result<jiff::ZonedDateTime> {
+    let (h, m) = hhmm.split_once(':').with_context(|| format!("window end {hhmm:?} is not HH:MM"))?;
+    let (h, m): (i8, i8) = (h.parse()?, m.parse()?);
+    let mut d = start.date().at(h, m, 0, 0).to_zoned_datetime(start.time_zone().clone())?;
+    if d <= *start {
+        d = d.checked_add(jiff::Span::new().days(1))?;
+    }
+    Ok(d)
+}
+
+/// Spend of all nights that started in the last 7 days (incl. the current one, via its row).
+fn weekly_spend(conn: &Connection, now: &jiff::ZonedDateTime) -> Result<f64> {
+    let since = utc_iso(&now.checked_sub(jiff::Span::new().hours(7 * 24))?);
+    Ok(conn.query_row("SELECT COALESCE(SUM(cost_equiv), 0) FROM night_run WHERE started_at >= ?1", [since], |r| r.get(0))?)
+}
+
+/// Expected seconds per job of a stage: median of the last 200 done jobs, or a default.
+fn median_seconds(conn: &Connection, stage: &str) -> Result<f64> {
+    let mut st = conn.prepare(
+        "SELECT seconds FROM job WHERE stage = ?1 AND status = 'done' AND seconds > 0 ORDER BY updated_at DESC LIMIT 200",
+    )?;
+    let mut xs: Vec<f64> = st.query_map([stage], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    Ok(if xs.len() >= 5 {
+        crate::stats::median(&mut xs).unwrap_or(60.0)
+    } else {
+        match stage {
+            "extract" => 30.0,
+            "faith" => 20.0,
+            _ => 90.0,
+        }
+    })
+}
+
+/// Mean cost per job of a stage (for `--dry-run`), or a default from the spec's measurements.
+fn mean_cost(conn: &Connection, stage: &str) -> Result<f64> {
+    let (n, c): (i64, Option<f64>) = conn.query_row(
+        "SELECT COUNT(*), AVG(cost_equiv) FROM (SELECT cost_equiv FROM job WHERE stage = ?1 AND status = 'done'
+           AND cost_equiv > 0 ORDER BY updated_at DESC LIMIT 200)",
+        [stage],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    Ok(match (n >= 5, c) {
+        (true, Some(c)) => c,
+        _ => match stage {
+            "extract" => 0.002,
+            "faith" => 0.003,
+            _ => 0.063,
+        },
+    })
+}
+
+fn task_stage(t: &Task) -> &'static str {
+    match t {
+        Task::Extract { .. } => "extract",
+        Task::Faith { .. } => "faith",
+        Task::Check { .. } => "check",
+    }
+}
+
+/// (job id, item) pairs of a task.
+fn task_jobs(t: &Task) -> Vec<(i64, String)> {
+    match t {
+        Task::Extract { job_ids, speech_ids } => job_ids.iter().copied().zip(speech_ids.iter().cloned()).collect(),
+        Task::Faith { job_id, speech_id } => vec![(*job_id, speech_id.clone())],
+        Task::Check { job_id, claim_key, .. } => vec![(*job_id, claim_key.clone())],
+    }
+}
+
+fn label(t: &Task) -> String {
+    match t {
+        Task::Extract { speech_ids, .. } => format!("extract {}", speech_ids.join(",")),
+        Task::Faith { speech_id, .. } => format!("faith {speech_id}"),
+        Task::Check { claim_key, .. } => format!("check {claim_key}"),
+    }
+}
+
+pub struct Runner<'a> {
+    pub conn: &'a Connection,
+    pub clock: &'a dyn Clock,
+    pub probe: &'a dyn ActiveProbe,
+    pub exec: &'a mut dyn Executor,
+    pub overrides: Overrides,
+    pub cli_version: Option<String>,
+}
+
+impl Runner<'_> {
+    pub fn run(&mut self) -> Result<RunSummary> {
+        ensure_tables(self.conn)?;
+        let stale = nightly::reset_stale(self.conn)?;
+        if stale > 0 {
+            eprintln!("night: {stale} job(s) of an earlier run back to pending");
+        }
+        let start = self.clock.now();
+        self.conn.execute(
+            "INSERT INTO night_run (started_at, calls, cost_equiv, input_tokens, output_tokens, done_extract, done_faith,
+               done_check, failed, cli_version, paused_seconds) VALUES (?1, 0, 0, 0, 0, 0, 0, 0, 0, ?2, 0)",
+            params![utc_iso(&start), self.cli_version],
+        )?;
+        let run_id = self.conn.last_insert_rowid();
+        let mut s = RunSummary { run_id, stop_reason: String::new(), calls: 0, cost_equiv: 0.0, done: [0; 3], failed: 0, limit_message: None };
+        let (mut spend, mut tokens, mut paused) = (Spend::default(), (0u64, 0u64), 0.0f64);
+        let reason = loop {
+            let cfg = self.overrides.apply(Config::load(self.conn)?);
+            let end = deadline(&start, &cfg.until_hhmm)?;
+            let now = self.clock.now();
+            if STOP.load(Ordering::Relaxed) {
+                break "shutdown";
+            }
+            if now >= end {
+                break "window_end";
+            }
+            if s.cost_equiv >= cfg.budget {
+                break "budget";
+            }
+            if weekly_spend(self.conn, &now)? >= cfg.weekly_cap {
+                break "weekly_cap";
+            }
+            let Some(task) = nightly::next_task(self.conn, &cfg, &spend)? else { break "done" };
+            let jobs = task_jobs(&task);
+            let need = 2.0 * median_seconds(self.conn, task_stage(&task))? * jobs.len() as f64;
+            if now.checked_add(jiff::SignedDuration::from_secs_f64(need))? > end {
+                break "window_end";
+            }
+            if cfg.pause_when_active && self.probe.active() {
+                let p0 = self.clock.now();
+                eprintln!("night: Claude is in use on this machine — pausing");
+                self.conn.execute("INSERT INTO night_pause (run_id, started_at) VALUES (?1, ?2)", params![run_id, utc_iso(&p0)])?;
+                let mut window_over = false;
+                while self.probe.active() && !STOP.load(Ordering::Relaxed) {
+                    if self.clock.now() >= end {
+                        window_over = true;
+                        break;
+                    }
+                    self.clock.sleep(PAUSE_POLL);
+                }
+                let p1 = self.clock.now();
+                let secs = p1.duration_since(&p0).as_secs_f64();
+                paused += secs;
+                self.conn.execute(
+                    "UPDATE night_pause SET ended_at = ?2, seconds = ?3 WHERE run_id = ?1 AND ended_at IS NULL",
+                    params![run_id, utc_iso(&p1), secs],
+                )?;
+                self.conn.execute("UPDATE night_run SET paused_seconds = ?2 WHERE id = ?1", params![run_id, paused])?;
+                eprintln!("night: pause ended after {:.0} min", secs / 60.0);
+                if window_over || self.clock.now() >= end {
+                    break "user_active";
+                }
+                continue; // re-check everything: config, window, queue
+            }
+
+            let ids: Vec<i64> = jobs.iter().map(|(id, _)| *id).collect();
+            nightly::mark_running(self.conn, &ids, run_id)?;
+            eprintln!("night: {}", label(&task));
+            let result = self.exec.run(self.conn, &cfg, &task);
+            let stage = task_stage(&task);
+            match result {
+                Ok((usage, stored)) => {
+                    let (ok, missing): (Vec<_>, Vec<_>) = jobs.iter().partition(|(_, item)| stored.contains(item));
+                    let ok_ids: Vec<i64> = ok.iter().map(|(id, _)| *id).collect();
+                    if !ok_ids.is_empty() {
+                        nightly::complete(self.conn, &cfg, &ok_ids, &usage, run_id)?;
+                    } else {
+                        // Nothing stored: still book the usage on the night.
+                        self.conn.execute(
+                            "UPDATE job SET cost_equiv = COALESCE(cost_equiv, 0) + ?2 WHERE id = ?1",
+                            params![ids[0], usage.cost_equiv],
+                        )?;
+                    }
+                    for (id, item) in &missing {
+                        nightly::fail(self.conn, *id, &format!("{item}: missing from the reply"), run_id)?;
+                    }
+                    s.calls += usage.calls;
+                    s.cost_equiv += usage.cost_equiv;
+                    tokens.0 += usage.input_tokens;
+                    tokens.1 += usage.output_tokens;
+                    if stage == "extract" { spend.extract += usage.cost_equiv } else { spend.check += usage.cost_equiv }
+                    let k = ["extract", "faith", "check"].iter().position(|x| *x == stage).unwrap();
+                    s.done[k] += ok_ids.len() as u32;
+                    s.failed += missing.len() as u32;
+                }
+                Err(e) => {
+                    if let Some(l) = crate::claudecli::limit_hit(&e) {
+                        for id in &ids {
+                            nightly::release(self.conn, *id)?;
+                        }
+                        s.limit_message = Some(l.message.clone());
+                        self.save(&s, tokens)?;
+                        break "limit";
+                    }
+                    if STOP.load(Ordering::Relaxed) {
+                        // Killed by the shutdown: not the job's fault.
+                        for id in &ids {
+                            nightly::release(self.conn, *id)?;
+                        }
+                        break "shutdown";
+                    }
+                    eprintln!("night: {} failed: {e:#}", label(&task));
+                    for id in &ids {
+                        nightly::fail(self.conn, *id, &format!("{e:#}"), run_id)?;
+                    }
+                    s.failed += ids.len() as u32;
+                }
+            }
+            self.save(&s, tokens)?;
+            let total = s.done.iter().sum::<u32>() + s.failed;
+            if total >= MIN_JOBS_FOR_ERROR_RATE && f64::from(s.failed) > MAX_FAILURE_RATE * f64::from(total) {
+                break "error";
+            }
+        };
+        s.stop_reason = reason.to_string();
+        self.save(&s, tokens)?;
+        self.conn.execute(
+            "UPDATE night_run SET ended_at = ?2, stop_reason = ?3 WHERE id = ?1",
+            params![run_id, utc_iso(&self.clock.now()), reason],
+        )?;
+        Ok(s)
+    }
+
+    fn save(&self, s: &RunSummary, tokens: (u64, u64)) -> Result<()> {
+        self.conn.execute(
+            "UPDATE night_run SET calls = ?2, cost_equiv = ?3, input_tokens = ?4, output_tokens = ?5, done_extract = ?6,
+               done_faith = ?7, done_check = ?8, failed = ?9, limit_message = ?10 WHERE id = ?1",
+            params![
+                s.run_id, s.calls, s.cost_equiv, tokens.0 as i64, tokens.1 as i64, s.done[0], s.done[1], s.done[2], s.failed,
+                s.limit_message
+            ],
+        )?;
+        Ok(())
+    }
+}
+
+/// `night run --dry-run`: the tasks the runner would take tonight, with estimated cost, until the
+/// budget is used up (or 500 tasks). Nothing is changed (all inside a rolled-back savepoint).
+pub fn dry_run(conn: &Connection, overrides: &Overrides) -> Result<()> {
+    ensure_tables(conn)?;
+    let cfg = overrides.apply(Config::load(conn)?);
+    let costs: Vec<(&str, f64)> =
+        ["extract", "faith", "check"].iter().map(|s| Ok((*s, mean_cost(conn, s)?))).collect::<Result<_>>()?;
+    let cost = |stage: &str| costs.iter().find(|(s, _)| *s == stage).unwrap().1;
+    conn.execute_batch("SAVEPOINT dry")?;
+    let (mut spend, mut n, mut per) = (Spend::default(), 0, std::collections::BTreeMap::<String, (u32, f64)>::new());
+    let res = (|| -> Result<()> {
+        while spend.extract + spend.check < cfg.budget && n < 500 {
+            let Some(task) = nightly::next_task(conn, &cfg, &spend)? else { break };
+            let jobs = task_jobs(&task);
+            let stage = task_stage(&task);
+            let c = cost(stage) * jobs.len() as f64;
+            for (id, _) in &jobs {
+                conn.execute("UPDATE job SET status = 'done' WHERE id = ?1", [id])?;
+            }
+            if stage == "extract" { spend.extract += c } else { spend.check += c }
+            let prio: i64 = conn.query_row("SELECT priority FROM job WHERE id = ?1", [jobs[0].0], |r| r.get(0))?;
+            let e = per.entry(format!("P{prio} {stage}")).or_default();
+            e.0 += jobs.len() as u32;
+            e.1 += c;
+            if n < 20 {
+                println!("  ≈ ${c:.3}  {}", label(&task));
+            }
+            n += 1;
+        }
+        Ok(())
+    })();
+    conn.execute_batch("ROLLBACK TO dry; RELEASE dry")?;
+    res?;
+    if n > 20 {
+        println!("  … {} more tasks", n - 20);
+    }
+    println!("\nWould run {n} tasks, ≈ ${:.2} of the ${:.2} budget (extraction ${:.2}, faith+check ${:.2}):", spend.extract + spend.check, cfg.budget, spend.extract, spend.check);
+    for (k, (jobs, c)) in per {
+        println!("  {k:<12} {jobs:>6} jobs  ≈ ${c:.2}");
+    }
+    Ok(())
+}
+
+/// `night run`: the real thing (system clock, /proc probe, `claude -p`).
+pub fn run_night(conn: &Connection, data_dir: PathBuf, overrides: Overrides) -> Result<RunSummary> {
+    ctrlc::set_handler(|| {
+        if STOP.swap(true, Ordering::Relaxed) {
+            std::process::exit(130); // second signal: give up immediately
+        }
+        eprintln!("night: stop requested — finishing the current job");
+    })
+    .context("installing the signal handler")?;
+    let cli_version = match crate::claudecli::version() {
+        Ok(v) => Some(v),
+        Err(e) => anyhow::bail!("claude CLI not usable: {e:#}"),
+    };
+    // Refresh the queue first (new speeches, sample top-up); cheap, no LLM calls.
+    let cfg = Config::load(conn)?;
+    let today = jiff::ZonedDateTime::now().date().to_string();
+    eprintln!("night: enqueue → {}", nightly::enqueue(conn, &cfg, &today)?);
+    let mut exec = ClaudeExecutor { data_dir };
+    let s = Runner { conn, clock: &SystemClock, probe: &ProcProbe, exec: &mut exec, overrides, cli_version }.run()?;
+    eprintln!(
+        "night: stopped ({}{}) — {} calls, ≈ ${:.2}, done extract/faith/check {}/{}/{}, failed {}",
+        s.stop_reason,
+        s.limit_message.as_deref().map(|m| format!(": {m}")).unwrap_or_default(),
+        s.calls, s.cost_equiv, s.done[0], s.done[1], s.done[2], s.failed
+    );
+    Ok(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    struct FakeClock(RefCell<jiff::ZonedDateTime>);
+    impl FakeClock {
+        fn at(s: &str) -> Rc<FakeClock> {
+            Rc::new(FakeClock(RefCell::new(s.parse::<jiff::civil::DateTime>().unwrap().to_zoned_datetime(jiff::tz::TimeZone::UTC).unwrap())))
+        }
+        fn advance(&self, secs: f64) {
+            let t = self.0.borrow().checked_add(jiff::SignedDuration::from_secs_f64(secs)).unwrap();
+            *self.0.borrow_mut() = t;
+        }
+    }
+    impl Clock for Rc<FakeClock> {
+        fn now(&self) -> jiff::ZonedDateTime {
+            self.0.borrow().clone()
+        }
+        fn sleep(&self, d: Duration) {
+            self.advance(d.as_secs_f64());
+        }
+    }
+
+    /// Active while `from` ≤ clock < `until` (until None = never active).
+    struct FakeProbe {
+        clock: Rc<FakeClock>,
+        from: Option<jiff::ZonedDateTime>,
+        until: Option<jiff::ZonedDateTime>,
+        checks: Cell<u32>,
+    }
+    impl ActiveProbe for FakeProbe {
+        fn active(&self) -> bool {
+            self.checks.set(self.checks.get() + 1);
+            let now = self.clock.now();
+            self.from.as_ref().is_none_or(|f| now >= *f) && self.until.as_ref().is_some_and(|u| now < *u)
+        }
+    }
+    fn probe(clock: &Rc<FakeClock>, from: Option<&str>, until: Option<&str>) -> FakeProbe {
+        FakeProbe { clock: clock.clone(), from: from.map(|f| FakeClock::at(f).now()), until: until.map(|u| FakeClock::at(u).now()), checks: Cell::new(0) }
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Mode {
+        Ok,
+        Limit,
+        Error,
+        Missing,
+    }
+
+    /// Takes `secs` per call and costs `cost`; mode per call index (last mode repeats).
+    struct FakeExec {
+        clock: Rc<FakeClock>,
+        secs: f64,
+        cost: f64,
+        modes: Vec<Mode>,
+        calls: u32,
+    }
+    impl Executor for FakeExec {
+        fn run(&mut self, _conn: &Connection, _cfg: &Config, task: &Task) -> Result<(JobUsage, Vec<String>)> {
+            let mode = *self.modes.get(self.calls as usize).or(self.modes.last()).unwrap();
+            self.calls += 1;
+            self.clock.advance(self.secs);
+            let usage = JobUsage { cost_equiv: self.cost, seconds: self.secs, input_tokens: 100, output_tokens: 10, calls: 1, model_ids: "m".into() };
+            match mode {
+                Mode::Ok => Ok((usage, task_jobs(task).into_iter().map(|(_, i)| i).collect())),
+                Mode::Missing => Ok((usage, vec![])),
+                Mode::Error => anyhow::bail!("boom"),
+                Mode::Limit => Err(crate::claudecli::LimitHit { message: "You've hit your 5-hour limit · resets 3am (UTC)".into(), reset: Some("3am (UTC)".into()) }.into()),
+            }
+        }
+    }
+
+    fn db(n_checks: usize) -> Connection {
+        let c = Connection::open_in_memory().unwrap();
+        ensure_tables(&c).unwrap();
+        let cfg = Config::load(&c).unwrap();
+        for i in 0..n_checks {
+            nightly::add_job(&c, "check", &format!("s{i}#0"), 3, &cfg.v_check()).unwrap();
+        }
+        c
+    }
+
+    fn exec(clock: &Rc<FakeClock>, secs: f64, cost: f64, modes: Vec<Mode>) -> FakeExec {
+        FakeExec { clock: clock.clone(), secs, cost, modes, calls: 0 }
+    }
+
+    fn run(c: &Connection, clock: &Rc<FakeClock>, probe: &FakeProbe, ex: &mut FakeExec, o: Overrides) -> RunSummary {
+        Runner { conn: c, clock, probe, exec: ex, overrides: o, cli_version: Some("9.9.9".into()) }.run().unwrap()
+    }
+
+    fn idle(clock: &Rc<FakeClock>) -> FakeProbe {
+        probe(clock, None, None)
+    }
+
+    fn status_counts(c: &Connection) -> Vec<(String, i64, i64)> {
+        c.prepare("SELECT status, attempts, COUNT(*) FROM job GROUP BY 1, 2 ORDER BY 1, 2").unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap()
+    }
+
+    #[test]
+    fn parse_stat_handles_spaces_and_parens() {
+        assert_eq!(parse_stat("123 (claude) S 77 123 123 0"), Some(("claude", 77)));
+        assert_eq!(parse_stat("9 (a (b) c) R 1 9 9"), Some(("a (b) c", 1)));
+        assert_eq!(parse_stat("garbage"), None);
+    }
+
+    #[test]
+    fn descendants_are_excluded() {
+        let parent: std::collections::HashMap<u32, u32> = [(10, 1), (20, 10), (30, 20), (40, 1)].into();
+        assert!(descends_from(30, 10, &parent));
+        assert!(!descends_from(40, 10, &parent));
+        // A real scan never reports this test process's own children; it just must not panic.
+        let _ = foreign_claude_pids(std::process::id());
+    }
+
+    #[test]
+    fn deadline_today_or_tomorrow() {
+        let at = |s: &str| s.parse::<jiff::civil::DateTime>().unwrap().to_zoned_datetime(jiff::tz::TimeZone::UTC).unwrap();
+        assert_eq!(deadline(&at("2026-12-01T01:00"), "10:00").unwrap(), at("2026-12-01T10:00"));
+        assert_eq!(deadline(&at("2026-12-01T11:00"), "10:00").unwrap(), at("2026-12-02T10:00"));
+        assert!(deadline(&at("2026-12-01T01:00"), "10").is_err());
+    }
+
+    #[test]
+    fn stops_when_queue_empty() {
+        let c = db(3);
+        let clock = FakeClock::at("2026-12-01T01:00");
+        let mut ex = exec(&clock, 60.0, 0.05, vec![Mode::Ok]);
+        let s = run(&c, &clock, &idle(&clock), &mut ex, Overrides::default());
+        assert_eq!((s.stop_reason.as_str(), s.done, s.calls), ("done", [0, 0, 3], 3));
+        let (reason, cost, n): (String, f64, i64) =
+            c.query_row("SELECT stop_reason, cost_equiv, done_check FROM night_run WHERE id = ?1", [s.run_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+        assert_eq!((reason.as_str(), n), ("done", 3));
+        assert!((cost - 0.15).abs() < 1e-9);
+    }
+
+    #[test]
+    fn stops_at_budget() {
+        let c = db(100);
+        let clock = FakeClock::at("2026-12-01T01:00");
+        let mut ex = exec(&clock, 60.0, 1.0, vec![Mode::Ok]);
+        let s = run(&c, &clock, &idle(&clock), &mut ex, Overrides { budget: Some(3.5), ..Default::default() });
+        assert_eq!((s.stop_reason.as_str(), s.done[2]), ("budget", 4)); // 4th job brings spend to 4 ≥ 3.5
+    }
+
+    #[test]
+    fn stops_at_window_end_without_starting_a_job_that_cannot_finish() {
+        let c = db(100);
+        let clock = FakeClock::at("2026-12-01T09:50");
+        // Default check estimate 90 s → needs 180 s free; each job takes 100 s.
+        let mut ex = exec(&clock, 100.0, 0.01, vec![Mode::Ok]);
+        let s = run(&c, &clock, &idle(&clock), &mut ex, Overrides::default());
+        assert_eq!(s.stop_reason, "window_end");
+        assert!(clock.now() <= deadline(&FakeClock::at("2026-12-01T09:50").now(), "10:00").unwrap());
+        assert_eq!(s.done[2], 5); // 09:50 + 5×100 s = 09:58:20; next needs 180 s → stop
+    }
+
+    #[test]
+    fn weekly_cap_counts_earlier_nights() {
+        let c = db(100);
+        c.execute("INSERT INTO night_run (started_at, cost_equiv) VALUES ('2026-11-28T01:00:00Z', 9.5)", []).unwrap();
+        c.execute("INSERT INTO night_run (started_at, cost_equiv) VALUES ('2026-11-20T01:00:00Z', 50)", []).unwrap(); // older than 7 days
+        let clock = FakeClock::at("2026-12-01T01:00");
+        let mut ex = exec(&clock, 60.0, 1.0, vec![Mode::Ok]);
+        let s = run(&c, &clock, &idle(&clock), &mut ex, Overrides { weekly_cap: Some(12.0), ..Default::default() });
+        assert_eq!((s.stop_reason.as_str(), s.done[2]), ("weekly_cap", 3)); // 9.5 + 3 ≥ 12
+    }
+
+    #[test]
+    fn limit_hit_releases_job_without_counting_an_attempt() {
+        let c = db(5);
+        let clock = FakeClock::at("2026-12-01T01:00");
+        let mut ex = exec(&clock, 60.0, 0.05, vec![Mode::Ok, Mode::Limit]);
+        let s = run(&c, &clock, &idle(&clock), &mut ex, Overrides::default());
+        assert_eq!(s.stop_reason, "limit");
+        assert!(s.limit_message.as_deref().unwrap().contains("5-hour limit"));
+        assert_eq!(status_counts(&c), vec![("done".into(), 0, 1), ("pending".into(), 0, 4)]);
+        let msg: String = c.query_row("SELECT limit_message FROM night_run", [], |r| r.get(0)).unwrap();
+        assert!(msg.contains("resets 3am"));
+    }
+
+    #[test]
+    fn failures_retry_then_error_stop() {
+        let c = db(20);
+        let clock = FakeClock::at("2026-12-01T01:00");
+        let mut ex = exec(&clock, 30.0, 0.01, vec![Mode::Error]);
+        let s = run(&c, &clock, &idle(&clock), &mut ex, Overrides::default());
+        assert_eq!((s.stop_reason.as_str(), s.failed), ("error", 10));
+        // Each failure counts one attempt; nothing reached 'failed' after a single attempt.
+        let attempts: i64 = c.query_row("SELECT SUM(attempts) FROM job", [], |r| r.get(0)).unwrap();
+        assert_eq!(attempts, 10);
+    }
+
+    #[test]
+    fn missing_result_is_a_failed_attempt() {
+        let c = db(1);
+        let clock = FakeClock::at("2026-12-01T01:00");
+        let mut ex = exec(&clock, 30.0, 0.02, vec![Mode::Missing]);
+        let s = run(&c, &clock, &idle(&clock), &mut ex, Overrides::default());
+        // 3 attempts, then the job is 'failed' and the queue is empty.
+        assert_eq!((s.stop_reason.as_str(), s.failed, s.calls), ("done", 3, 3));
+        assert_eq!(status_counts(&c), vec![("failed".into(), 3, 1)]);
+        assert!((s.cost_equiv - 0.06).abs() < 1e-9);
+    }
+
+    #[test]
+    fn pauses_while_user_active_then_resumes() {
+        let c = db(2);
+        let clock = FakeClock::at("2026-12-01T01:00");
+        let probe = probe(&clock, None, Some("2026-12-01T01:12"));
+        let mut ex = exec(&clock, 60.0, 0.05, vec![Mode::Ok]);
+        let s = run(&c, &clock, &probe, &mut ex, Overrides::default());
+        assert_eq!((s.stop_reason.as_str(), s.done[2]), ("done", 2));
+        let (secs, ended): (f64, Option<String>) = c.query_row("SELECT seconds, ended_at FROM night_pause", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(secs, 900.0); // three 5-minute polls: 01:05, 01:10, 01:15 ≥ 01:12
+        assert!(ended.is_some());
+        let paused: f64 = c.query_row("SELECT paused_seconds FROM night_run", [], |r| r.get(0)).unwrap();
+        assert_eq!(paused, 900.0);
+    }
+
+    #[test]
+    fn active_user_never_interrupts_a_running_job() {
+        // User becomes active at 01:00:30, during the first job (01:00:00–01:01:00), until 01:10.
+        let c = db(2);
+        let clock = FakeClock::at("2026-12-01T01:00");
+        let probe = probe(&clock, Some("2026-12-01T01:00:30"), Some("2026-12-01T01:10"));
+        let mut ex = exec(&clock, 60.0, 0.05, vec![Mode::Ok]);
+        let s = run(&c, &clock, &probe, &mut ex, Overrides::default());
+        assert_eq!((s.stop_reason.as_str(), s.done[2], s.failed), ("done", 2, 0));
+        // The first job finished normally; the pause came only after it (01:01 → 01:11).
+        let (n, secs): (i64, f64) = c.query_row("SELECT COUNT(*), SUM(seconds) FROM night_pause", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!((n, secs), (1, 600.0));
+    }
+
+    #[test]
+    fn user_active_until_window_end() {
+        let c = db(2);
+        let clock = FakeClock::at("2026-12-01T09:00");
+        let probe = probe(&clock, None, Some("2026-12-01T12:00"));
+        let mut ex = exec(&clock, 60.0, 0.05, vec![Mode::Ok]);
+        let s = run(&c, &clock, &probe, &mut ex, Overrides::default());
+        assert_eq!((s.stop_reason.as_str(), s.calls), ("user_active", 0));
+        assert_eq!(status_counts(&c), vec![("pending".into(), 0, 2)]);
+    }
+
+    #[test]
+    fn pause_disabled_ignores_activity() {
+        let c = db(2);
+        nightly::set(&c, "pause_when_active", "0", "test").unwrap();
+        let clock = FakeClock::at("2026-12-01T01:00");
+        let probe = probe(&clock, None, Some("2026-12-01T12:00"));
+        let mut ex = exec(&clock, 60.0, 0.05, vec![Mode::Ok]);
+        let s = run(&c, &clock, &probe, &mut ex, Overrides::default());
+        assert_eq!((s.stop_reason.as_str(), s.done[2]), ("done", 2));
+    }
+
+    #[test]
+    fn config_change_applies_from_next_job() {
+        let c = db(10);
+        let clock = FakeClock::at("2026-12-01T01:00");
+        struct Lower<'a>(FakeExec, &'a Connection);
+        impl Executor for Lower<'_> {
+            fn run(&mut self, conn: &Connection, cfg: &Config, task: &Task) -> Result<(JobUsage, Vec<String>)> {
+                if self.0.calls == 1 {
+                    nightly::set(self.1, "budget", "2", "test").unwrap();
+                }
+                self.0.run(conn, cfg, task)
+            }
+        }
+        let mut ex = Lower(exec(&clock, 60.0, 1.0, vec![Mode::Ok]), &c);
+        let probe = idle(&clock);
+        let s = Runner { conn: &c, clock: &clock, probe: &probe, exec: &mut ex, overrides: Overrides::default(), cli_version: None }.run().unwrap();
+        assert_eq!((s.stop_reason.as_str(), s.done[2]), ("budget", 2));
+    }
+
+    #[test]
+    fn stale_running_jobs_are_recovered() {
+        let c = db(2);
+        c.execute("UPDATE job SET status = 'running'", []).unwrap();
+        let clock = FakeClock::at("2026-12-01T01:00");
+        let mut ex = exec(&clock, 60.0, 0.05, vec![Mode::Ok]);
+        let s = run(&c, &clock, &idle(&clock), &mut ex, Overrides::default());
+        assert_eq!(s.done[2], 2);
+    }
+}

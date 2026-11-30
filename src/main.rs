@@ -17,6 +17,7 @@ mod llm;
 mod llmjobs;
 mod metrics;
 mod nightly;
+mod nightrun;
 mod oldtext;
 mod parse;
 mod report;
@@ -250,6 +251,21 @@ enum Command {
 
 #[derive(Debug, Subcommand)]
 enum NightCmd {
+    /// Work through the queue inside the window and budget (limits from `night config`; flags
+    /// override them for this run only). Stops cleanly; rerun the next night.
+    Run {
+        /// Window end, HH:MM (local time of this machine).
+        #[arg(long)]
+        until: Option<String>,
+        /// Night budget in $ list-price equivalent.
+        #[arg(long)]
+        budget: Option<f64>,
+        #[arg(long)]
+        weekly_cap: Option<f64>,
+        /// Show what tonight would run, with estimated cost; changes nothing, no calls.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Queue counts per stage / status / priority, last nights, failed jobs, sample progress, ETA.
     Status {
         #[arg(long)]
@@ -750,6 +766,17 @@ fn main() -> Result<()> {
             let conn = db::open(&db::db_path(&cli.data_dir))?;
             nightly::ensure_tables(&conn)?;
             match cmd {
+                NightCmd::Run { until, budget, weekly_cap, dry_run } => {
+                    let o = nightrun::Overrides { until, budget, weekly_cap };
+                    if dry_run {
+                        nightrun::dry_run(&conn, &o)?;
+                    } else {
+                        let s = nightrun::run_night(&conn, cli.data_dir.clone(), o)?;
+                        if s.stop_reason == "error" {
+                            anyhow::bail!("night run stopped: failure rate above 20 %");
+                        }
+                    }
+                }
                 NightCmd::Status { json } => {
                     let v = nightly::status(&conn)?;
                     if json {
