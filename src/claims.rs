@@ -347,6 +347,9 @@ pub struct Pipeline {
     pub faith_model: String,
     pub check_model: String,
     pub check_version: i64,
+    /// M9: reuse an earlier check of the same claim (audited confidence ≥ this gate, or a human
+    /// confirmation) instead of a new call. None = always check.
+    pub reuse_gate: Option<i64>,
 }
 
 impl Pipeline {
@@ -443,6 +446,7 @@ pub fn run_cli(conn: &Connection, data_dir: &Path, model: &str, batch: usize, se
         faith_model: String::new(),
         check_model: String::new(),
         check_version: 0,
+        reuse_gate: None,
     };
     let (mname, variant) = (p.ref_model(), p.ref_variant());
     let mut todo = Vec::new();
@@ -715,7 +719,7 @@ pub(crate) const CHECK_TABLE: &str = "CREATE TABLE IF NOT EXISTS claim_check (
     verdict TEXT NOT NULL, value TEXT, sources TEXT NOT NULL, note TEXT,
     confidence INTEGER, confidence_reason TEXT,
     input_tokens INTEGER, output_tokens INTEGER, cost_equiv REAL, seconds REAL, turns INTEGER,
-    created_at TEXT NOT NULL, raw TEXT, PRIMARY KEY (claim_key, model, version)) WITHOUT ROWID;";
+    created_at TEXT NOT NULL, raw TEXT, reused_from TEXT, PRIMARY KEY (claim_key, model, version)) WITHOUT ROWID;";
 
 /// One `claude -p` call (tools WebSearch,WebFetch) for the given claims, which may be several of
 /// the same speech: `(key "<speech_id>#<index>", speech, claim JSON)`. No DB access, so it can run
@@ -767,6 +771,7 @@ fn check_store(conn: &Connection, mname: &str, version: i64, keys: &[&str], r: &
 fn check_tables(conn: &Connection) -> Result<()> {
     conn.execute_batch(CHECK_TABLE)?;
     let _ = conn.execute("ALTER TABLE claim_check ADD COLUMN raw TEXT", []);
+    let _ = conn.execute("ALTER TABLE claim_check ADD COLUMN reused_from TEXT", []);
     Ok(())
 }
 
@@ -791,6 +796,12 @@ pub fn check_job(conn: &Connection, data_dir: &Path, p: &Pipeline, speech: &Pilo
         .with_context(|| format!("no extraction for speech {}", speech.id))?;
     let v: Value = serde_json::from_str(&reply)?;
     let claim = v["claims"].get(idx).with_context(|| format!("claim {claim_key} not in the extraction"))?;
+    if let Some(gate) = p.reuse_gate {
+        crate::reuse::ensure_tables(conn)?;
+        if let Some(donor) = crate::reuse::try_reuse(conn, p, gate, claim_key, claim, &speech.date)? {
+            return Ok(JobUsage { model_ids: format!("reuse:{donor}"), ..JobUsage::default() });
+        }
+    }
     let r = check_call(data_dir, &p.check_model, p.check_version, &[(claim_key, speech, claim)])?;
     check_store(conn, &format!("claude-cli/{}", p.check_model), p.check_version, &[claim_key], &r)?;
     Ok(JobUsage::of(&r))
@@ -1580,7 +1591,7 @@ mod tests {
     }
 
     fn pipeline() -> Pipeline {
-        Pipeline { extract_model: "haiku".into(), batch: 5, prompt_version: 2, faith_model: "haiku".into(), check_model: "sonnet".into(), check_version: 7 }
+        Pipeline { extract_model: "haiku".into(), batch: 5, prompt_version: 2, faith_model: "haiku".into(), check_model: "sonnet".into(), check_version: 7, reuse_gate: None }
     }
 
     fn speech(id: &str, words: i64) -> PilotSpeech {

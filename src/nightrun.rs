@@ -598,6 +598,10 @@ pub fn run_night(conn: &Connection, data_dir: PathBuf, overrides: Overrides) -> 
     let cfg = Config::load(conn)?;
     let today = SystemClock.now().date().to_string();
     eprintln!("night: enqueue → {}", nightly::enqueue(conn, &cfg, &today)?);
+    if cfg.reuse_checks {
+        // fingerprints of checks made before M9 or by `claims check`, so they can be donors
+        crate::reuse::backfill(conn, &cfg.pipeline())?;
+    }
     let mut exec = ClaudeExecutor { data_dir };
     let scheduled = overrides.until.is_none() && overrides.budget.is_none() && overrides.weekly_cap.is_none() && overrides.pause_when_active.is_none();
     let s = Runner { conn, clock: &SystemClock, probe: &ProcProbe, exec: &mut exec, overrides, cli_version }.run()?;

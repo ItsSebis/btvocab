@@ -129,6 +129,7 @@ export function mountReview(root) {
           h('span', { class: 'ctype', text: ` · Modell ${ai.confidence ?? '–'} % · Regelbewertung ${ai.rubric ?? '–'} % · Beleg automatisch: ${ai.evidence_ok == null ? '–' : ai.evidence_ok ? 'ja' : 'nein'} · ${ai.model} v${ai.version}` })),
         ai.value ? h('p', {}, h('b', { text: 'Wert laut Quelle: ' }), ai.value) : null,
         ai.note ? h('p', {}, h('b', { text: 'Einordnung: ' }), ai.note) : null,
+        ai.reused_from ? h('p', { class: 'ctype', text: `Übernommen aus der Prüfung von ${ai.reused_from} (gleiche Aussage, kein neuer Aufruf). Bestätigen/Korrigieren dort gilt auch hier.` }) : null,
         ai.known_at_speech ? h('p', {}, h('b', { text: 'Damals belegbar: ' }), KNOWN_DE[ai.known_at_speech] || ai.known_at_speech,
           ai.ref_period ? h('span', { class: 'ctype', text: ` · Bezugszeitraum ${ai.ref_period}` }) : null) : null,
         ai.confidence_reason ? h('p', { class: 'ctype', text: `Selbsteinschätzung: ${ai.confidence_reason}` }) : null),

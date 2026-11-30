@@ -110,9 +110,12 @@ function etaSection(st) {
       h('div', { class: 'lab', text: `${fmt(e.remaining)} offen` + (e.nights_observed ? ` · ${e.nights_observed} Nächte Basis` : '') }));
   }));
   const stale = (st.stale || []).filter((x) => x.n > 0);
-  if (!stale.length) return tiles;
-  // Jobs of an old pipeline version (e.g. after switching the extraction prompt) are kept but never run.
-  return h('div', {}, tiles, h('p', { class: 'note', text: 'Nicht gezählt (alte Pipeline-Version, läuft nicht): ' + stale.map((x) => `${x.version} ${fmt(x.n)}`).join(', ') }));
+  const ru = st.reuse || {};
+  return h('div', {}, tiles,
+    // M9: checks copied from an earlier check of the same claim (no call, no cost).
+    ru.reused > 0 ? h('p', { class: 'note', text: 'Prüfungen wiederverwendet: ' + fmt(ru.reused) + ' (eigene: ' + fmt(ru.own) + ', gespart ≈ $' + fmt(ru.saved_equiv, 2) + ')' }) : null,
+    // Jobs of an old pipeline version (e.g. after switching the extraction prompt) are kept but never run.
+    stale.length ? h('p', { class: 'note', text: 'Nicht gezählt (alte Pipeline-Version, läuft nicht): ' + stale.map((x) => `${x.version} ${fmt(x.n)}`).join(', ') }) : null);
 }
 
 function nightChart(nights, budget) {

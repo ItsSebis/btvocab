@@ -22,6 +22,7 @@ mod nightrun;
 mod oldtext;
 mod parse;
 mod report;
+mod reuse;
 mod review;
 mod stammdaten;
 mod stats;
@@ -355,6 +356,13 @@ enum ClaimsCmd {
     /// Sentence-level precision / recall of every extraction run on the gold set against the
     /// human labels (<data-dir>/gold/gold_labels.csv, exported from the labelling page).
     GoldEval,
+    /// M9: how often claims of the night pipeline's extraction run repeat a claim of an earlier
+    /// speech (fingerprint: numbers + reference period + content words). No LLM calls.
+    Dupes {
+        /// Example pairs to print.
+        #[arg(long, default_value_t = 15)]
+        examples: usize,
+    },
     /// Only recompute estimates and claims_pilot.json from stored pilot results (no API calls).
     Estimate,
     /// Run the pilot through the Claude Code CLI (`claude -p`, uses the Claude subscription):
@@ -728,6 +736,21 @@ fn main() -> Result<()> {
                 }
                 ClaimsCmd::GoldEval => {
                     claims::gold_eval(&conn, &cli.data_dir.join("gold").join("gold_labels.csv"))?;
+                    return Ok(());
+                }
+                ClaimsCmd::Dupes { examples } => {
+                    nightly::ensure_tables(&conn)?;
+                    let p = nightly::Config::load(&conn)?.pipeline();
+                    let v = reuse::measure(&conn, &p, examples)?;
+                    println!(
+                        "{} {} x{}: {} speeches, {} claims, {} repeat an earlier speech ({:.1} %); numeric {} of {} ({:.1} %)",
+                        p.ref_model(), p.ref_variant(), p.prompt_version, v["speeches"], v["claims"], v["repeats"],
+                        v["repeat_share"].as_f64().unwrap_or(0.0) * 100.0, v["numeric_repeats"], v["numeric_claims"],
+                        v["numeric_repeat_share"].as_f64().unwrap_or(0.0) * 100.0
+                    );
+                    for e in v["examples"].as_array().into_iter().flatten() {
+                        println!("  [{}]\n    {}\n    {}", e["bucket"].as_str().unwrap_or(""), e["earlier"].as_str().unwrap_or(""), e["later"].as_str().unwrap_or(""));
+                    }
                     return Ok(());
                 }
                 ClaimsCmd::Check { cli_model, numeric, limit, per_call, jobs, set, check_version } => {

@@ -82,7 +82,12 @@ pub fn ensure_tables(conn: &Connection) -> Result<()> {
     conn.execute_batch(crate::claims::FAITH_TABLE)?;
     conn.execute_batch(crate::claims::CHECK_TABLE)?;
     conn.execute_batch(DDL)?;
+    // M9 columns (older databases): check reuse on/off and its confidence gate.
+    let _ = conn.execute("ALTER TABLE night_config ADD COLUMN reuse_checks INTEGER NOT NULL DEFAULT 1", []);
+    let _ = conn.execute("ALTER TABLE night_config ADD COLUMN reuse_gate INTEGER NOT NULL DEFAULT 60", []);
+    let _ = conn.execute("ALTER TABLE claim_check ADD COLUMN reused_from TEXT", []);
     conn.execute_batch(crate::review::REVIEW_TABLE)?;
+    crate::reuse::ensure_tables(conn)?;
     Ok(())
 }
 
@@ -106,6 +111,8 @@ pub struct Config {
     pub check_version: i64,
     pub sample_seed: i64,
     pub sample_per_stratum: i64,
+    pub reuse_checks: bool,
+    pub reuse_gate: i64,
 }
 
 #[derive(Clone, Copy)]
@@ -121,6 +128,7 @@ const FIELDS: &[(&str, Kind)] = &[
     ("check_share", Kind::Real), ("pause_when_active", Kind::Int), ("jobs", Kind::Text), ("frozen", Kind::Int),
     ("extract_model", Kind::Text), ("batch", Kind::Int), ("prompt_version", Kind::Int), ("faith_model", Kind::Text),
     ("check_model", Kind::Text), ("check_version", Kind::Int), ("sample_seed", Kind::Int), ("sample_per_stratum", Kind::Int),
+    ("reuse_checks", Kind::Int), ("reuse_gate", Kind::Int),
 ];
 
 impl Config {
@@ -128,7 +136,8 @@ impl Config {
         ensure_tables(conn)?;
         Ok(conn.query_row(
             "SELECT until_hhmm, budget, weekly_cap, weekly_ceiling, check_share, pause_when_active, jobs, frozen,
-                    extract_model, batch, prompt_version, faith_model, check_model, check_version, sample_seed, sample_per_stratum
+                    extract_model, batch, prompt_version, faith_model, check_model, check_version, sample_seed, sample_per_stratum,
+                    reuse_checks, reuse_gate
              FROM night_config WHERE id = 1",
             [],
             |r| {
@@ -137,7 +146,7 @@ impl Config {
                     check_share: r.get(4)?, pause_when_active: r.get::<_, i64>(5)? != 0, jobs: r.get(6)?,
                     frozen: r.get::<_, i64>(7)? != 0, extract_model: r.get(8)?, batch: r.get(9)?, prompt_version: r.get(10)?,
                     faith_model: r.get(11)?, check_model: r.get(12)?, check_version: r.get(13)?, sample_seed: r.get(14)?,
-                    sample_per_stratum: r.get(15)?,
+                    sample_per_stratum: r.get(15)?, reuse_checks: r.get::<_, i64>(16)? != 0, reuse_gate: r.get(17)?,
                 })
             },
         )?)
@@ -151,6 +160,7 @@ impl Config {
             faith_model: self.faith_model.clone(),
             check_model: self.check_model.clone(),
             check_version: self.check_version,
+            reuse_gate: self.reuse_checks.then_some(self.reuse_gate),
         }
     }
 
@@ -195,9 +205,10 @@ pub fn set(conn: &Connection, field: &str, value: &str, reason: &str) -> Result<
         }
         "jobs" if !["1", "2", "auto"].contains(&value) => bail!("jobs must be 1, 2 or auto"),
         "check_share" if !(0.0..=1.0).contains(&value.parse::<f64>().unwrap_or(-1.0)) => bail!("check_share must be between 0 and 1"),
-        "pause_when_active" | "frozen" if !["0", "1"].contains(&value) => bail!("{field} must be 0 or 1"),
+        "pause_when_active" | "frozen" | "reuse_checks" if !["0", "1"].contains(&value) => bail!("{field} must be 0 or 1"),
         "budget" | "weekly_cap" | "weekly_ceiling" if value.parse::<f64>().unwrap_or(-1.0) < 0.0 => bail!("{field} must be >= 0"),
         "sample_per_stratum" if value.parse::<i64>().unwrap_or(-1) < 0 => bail!("sample_per_stratum must be >= 0"),
+        "reuse_gate" if !(0..=100).contains(&value.parse::<i64>().unwrap_or(-1)) => bail!("reuse_gate must be 0..100"),
         "batch" | "prompt_version" | "check_version" if value.parse::<i64>().unwrap_or(0) < 1 => bail!("{field} must be >= 1"),
         _ => {}
     }
@@ -814,7 +825,16 @@ pub fn status(conn: &Connection) -> Result<Value> {
         .prepare(&format!("SELECT version, COUNT(*) FROM job WHERE status = 'pending' AND NOT {CURRENT} GROUP BY version ORDER BY version"))?
         .query_map(params![vs[0], vs[1], vs[2]], |r| Ok(json!({"version": r.get::<_, String>(0)?, "n": r.get::<_, i64>(1)?})))?
         .collect::<rusqlite::Result<_>>()?;
-    Ok(json!({"config": config_json(&cfg), "counts": counts, "nights": nights, "failed": failed, "sample": sample, "eta": eta, "stale": stale}))
+    // M9: checks of the current version that are copies of an earlier check of the same claim.
+    let (own, reused, cost_own): (i64, i64, f64) = conn.query_row(
+        "SELECT COUNT(*) FILTER (WHERE reused_from IS NULL), COUNT(*) FILTER (WHERE reused_from IS NOT NULL),
+                COALESCE(AVG(cost_equiv) FILTER (WHERE reused_from IS NULL), 0)
+         FROM claim_check WHERE model = ?1 AND version = ?2",
+        params![cfg.check_model_name(), cfg.check_version],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    let reuse = json!({"own": own, "reused": reused, "saved_equiv": reused as f64 * cost_own});
+    Ok(json!({"config": config_json(&cfg), "counts": counts, "nights": nights, "failed": failed, "sample": sample, "eta": eta, "stale": stale, "reuse": reuse}))
 }
 
 pub(crate) fn config_json(c: &Config) -> Value {
@@ -823,7 +843,7 @@ pub(crate) fn config_json(c: &Config) -> Value {
         "check_share": c.check_share, "pause_when_active": c.pause_when_active, "jobs": c.jobs, "frozen": c.frozen,
         "extract_model": c.extract_model, "batch": c.batch, "prompt_version": c.prompt_version, "faith_model": c.faith_model,
         "check_model": c.check_model, "check_version": c.check_version, "sample_seed": c.sample_seed,
-        "sample_per_stratum": c.sample_per_stratum,
+        "sample_per_stratum": c.sample_per_stratum, "reuse_checks": c.reuse_checks, "reuse_gate": c.reuse_gate,
         "versions": {"extract": c.v_extract(), "faith": c.v_faith(), "check": c.v_check()},
     })
 }
@@ -840,6 +860,10 @@ pub fn print_status(v: &Value) {
     println!("Queue (stage / status / priority: n)");
     for c in v["counts"].as_array().into_iter().flatten() {
         println!("  {:<8} {:<8} P{}  {:>7}", c["stage"].as_str().unwrap_or(""), c["status"].as_str().unwrap_or(""), c["priority"], c["n"]);
+    }
+    if v["reuse"]["reused"].as_i64().unwrap_or(0) > 0 {
+        println!("  (check reuse: {} copied from earlier checks of the same claim, {} own; ≈ ${:.2} saved)",
+            v["reuse"]["reused"], v["reuse"]["own"], v["reuse"]["saved_equiv"].as_f64().unwrap_or(0.0));
     }
     for st in v["stale"].as_array().into_iter().flatten() {
         println!("  (stale: {} pending jobs of old version {} — not run while the config uses other versions)", st["n"], st["version"].as_str().unwrap_or(""));

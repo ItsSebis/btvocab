@@ -323,7 +323,7 @@ pub fn card(conn: &Connection, cfg: &Config, key: &str) -> Result<Option<Value>>
         "claim": {"c": claim["c"], "t": claim["t"], "num": claim["num"], "src": claim["src"]},
         "faith": faith,
         "ai": {"verdict": verdict, "value": value, "note": note, "confidence": conf, "confidence_reason": reason,
-               "known_at_speech": raw["known_at_speech"], "ref_period": raw["ref_period"],
+               "known_at_speech": raw["known_at_speech"], "ref_period": raw["ref_period"], "reused_from": raw["reused_from"],
                "model": cm, "version": cv, "rubric": audit.as_ref().map(|a| a["rubric"].clone()), "audited": audit.as_ref().map(|a| a["audited"].clone()),
                "evidence_ok": audit.as_ref().map(|a| a["evidence_ok"].clone())},
         "sources": srcs,
@@ -455,12 +455,20 @@ pub fn agreement(conn: &Connection, cfg: &Config) -> Result<Value> {
 
 /// Stored review of a claim for the given check model and version, if any.
 pub fn for_alpha(conn: &Connection, key: &str, model: &str, version: i64) -> Option<Value> {
-    conn.query_row(
-        "SELECT action, verdict, note, source_url, reviewed_at, ai_verdict, ai_audited FROM claim_review WHERE claim_key = ?1 AND check_model = ?2 AND check_version = ?3",
-        params![key, model, version],
-        |r| Ok(review_json(r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
-    )
-    .ok()
+    let get = |k: &str| {
+        conn.query_row(
+            "SELECT action, verdict, note, source_url, reviewed_at, ai_verdict, ai_audited FROM claim_review WHERE claim_key = ?1 AND check_model = ?2 AND check_version = ?3",
+            params![k, model, version],
+            |r| Ok(review_json(r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+        )
+        .ok()
+    };
+    // M9: a reused check inherits the review of its donor — except "bad extraction" and "skip",
+    // which are about the donor's own extraction, not about the (shared) verdict.
+    get(key).or_else(|| {
+        let donor = crate::reuse::donor_of(conn, key, model, version)?;
+        get(&donor).filter(|r| !matches!(r["action"].as_str(), Some("bad_extraction" | "skip")))
+    })
 }
 
 #[cfg(test)]
