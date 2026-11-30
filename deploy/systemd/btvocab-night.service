@@ -6,9 +6,11 @@ After=network-online.target
 Type=simple
 WorkingDirectory=%h/projects/btvocab
 # Window end, budget and weekly cap come from `btvocab night config` (changeable without restart).
-ExecStart=%h/projects/btvocab/target/release/btvocab night run
-# Hard stop even if the runner misbehaves (window 01–10 + margin).
-RuntimeMaxSec=9h30min
+# --scheduled: exits at once unless the configured window is open and this window had no run yet.
+ExecStart=%h/projects/btvocab/target/release/btvocab night run --scheduled
+# Hard stop even if the runner misbehaves (the runner stops itself at the window end; windows can
+# be up to 24 h long).
+RuntimeMaxSec=24h
 # SIGTERM only to the runner, so the running claude call can finish; then everything is killed.
 KillMode=mixed
 TimeoutStopSec=5min

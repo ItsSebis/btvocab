@@ -17,7 +17,7 @@ use anyhow::{Result, bail};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
-use crate::{adminauth, db, nightly, nightrun, review};
+use crate::{adminauth, adminlive, db, nightly, nightrun, review};
 
 const INDEX_HTML: &str = include_str!("../web/admin/index.html");
 const ADMIN_JS: &str = include_str!("../web/admin/admin.js");
@@ -156,7 +156,11 @@ fn post_config(conn: &Connection, body: &str) -> Resp {
         let mut changed = Vec::new();
         for (k, val) in obj {
             let Some(text) = as_text(val) else { bail!("{k}: expected a number, string or boolean") };
-            let field = if k == "until" { "until_hhmm" } else { k.as_str() };
+            let field = match k.as_str() {
+                "until" => "until_hhmm",
+                "start" => "start_hhmm",
+                _ => k.as_str(),
+            };
             if nightly::set(conn, field, &text, "admin")? {
                 changed.push(field.to_string());
             }
@@ -271,7 +275,8 @@ fn runner_state(conn: &Connection, cfg: &nightly::Config) -> Result<Value> {
         }
     } else {
         let (reason, msg) = last.map(|l| (l.1, l.2)).unwrap_or((None, None));
-        json!({"state": if cfg.frozen { "frozen" } else { "waiting" }, "next_start": "01:00 Europe/Berlin",
+        let next = adminlive::next_start(conn, cfg, &adminlive::now()).unwrap_or_else(|_| format!("{} Europe/Berlin", cfg.start_hhmm));
+        json!({"state": if cfg.frozen { "frozen" } else { "waiting" }, "next_start": next,
                "last_stop_reason": reason, "limit_message": msg})
     })
 }
@@ -537,6 +542,14 @@ pub fn serve(data_dir: &Path, bind: &str, port: u16, allow_hosts: Vec<String>, r
             json_resp(a.code, a.body)
         } else if path.starts_with("/api/") && !auth.logged_in(token, now) {
             err_resp(401, "login required")
+        } else if let Some((code, v)) = match (method.as_str(), path.as_str()) {
+            // live panel and manual start/stop (need the data dir, so not in `handle`)
+            ("GET", "/api/live") => Some(open().and_then(|c| adminlive::live(&c, &adminlive::now())).map_or_else(|e| (500, json!({"error": format!("{e:#}")})), |v| (200, v))),
+            ("POST", "/api/start") => Some(open().map_or_else(|e| (500, json!({"error": format!("{e:#}")})), |c| adminlive::start(&c, data_dir, &body))),
+            ("POST", "/api/stop") => Some(open().map_or_else(|e| (500, json!({"error": format!("{e:#}")})), |c| adminlive::stop(&c))),
+            _ => None,
+        } {
+            json_resp(code, v)
         } else if method == "GET" && (path == "/" || path == "/index.html") && !auth.logged_in(token, now) {
             location = Some("/login");
             Resp(303, "text/plain; charset=utf-8", "login required".into())

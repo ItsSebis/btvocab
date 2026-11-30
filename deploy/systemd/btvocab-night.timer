@@ -1,9 +1,12 @@
 [Unit]
-Description=Start the btvocab night runner at 01:00 German time (window end from night config, also German time)
+Description=Check every 5 min whether the btvocab night window is open (start/end from `night config`, German time)
 
 [Timer]
-OnCalendar=*-*-* 01:00:00 Europe/Berlin
-# A missed night is skipped, not run in the morning.
+# The runner itself decides (`night run --scheduled`): inside the window start–until, no runner
+# active, and no scheduled run yet in this window. Change the times on the admin page or with
+# `btvocab night config --start HH:MM --until HH:MM` — no timer edit needed.
+OnCalendar=*:0/5
+AccuracySec=30s
 Persistent=false
 
 [Install]

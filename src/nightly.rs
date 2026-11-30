@@ -85,6 +85,8 @@ pub fn ensure_tables(conn: &Connection) -> Result<()> {
     // M9 columns (older databases): check reuse on/off and its confidence gate.
     let _ = conn.execute("ALTER TABLE night_config ADD COLUMN reuse_checks INTEGER NOT NULL DEFAULT 1", []);
     let _ = conn.execute("ALTER TABLE night_config ADD COLUMN reuse_gate INTEGER NOT NULL DEFAULT 60", []);
+    // Window start (the timer polls every 5 min and starts the runner once the window is open).
+    let _ = conn.execute("ALTER TABLE night_config ADD COLUMN start_hhmm TEXT NOT NULL DEFAULT '01:00'", []);
     let _ = conn.execute("ALTER TABLE claim_check ADD COLUMN reused_from TEXT", []);
     conn.execute_batch(crate::review::REVIEW_TABLE)?;
     crate::reuse::ensure_tables(conn)?;
@@ -113,6 +115,8 @@ pub struct Config {
     pub sample_per_stratum: i64,
     pub reuse_checks: bool,
     pub reuse_gate: i64,
+    /// Window start HH:MM (German time, like `until_hhmm`).
+    pub start_hhmm: String,
 }
 
 #[derive(Clone, Copy)]
@@ -128,7 +132,7 @@ const FIELDS: &[(&str, Kind)] = &[
     ("check_share", Kind::Real), ("pause_when_active", Kind::Int), ("jobs", Kind::Text), ("frozen", Kind::Int),
     ("extract_model", Kind::Text), ("batch", Kind::Int), ("prompt_version", Kind::Int), ("faith_model", Kind::Text),
     ("check_model", Kind::Text), ("check_version", Kind::Int), ("sample_seed", Kind::Int), ("sample_per_stratum", Kind::Int),
-    ("reuse_checks", Kind::Int), ("reuse_gate", Kind::Int),
+    ("reuse_checks", Kind::Int), ("reuse_gate", Kind::Int), ("start_hhmm", Kind::Text),
 ];
 
 impl Config {
@@ -137,7 +141,7 @@ impl Config {
         Ok(conn.query_row(
             "SELECT until_hhmm, budget, weekly_cap, weekly_ceiling, check_share, pause_when_active, jobs, frozen,
                     extract_model, batch, prompt_version, faith_model, check_model, check_version, sample_seed, sample_per_stratum,
-                    reuse_checks, reuse_gate
+                    reuse_checks, reuse_gate, start_hhmm
              FROM night_config WHERE id = 1",
             [],
             |r| {
@@ -147,6 +151,7 @@ impl Config {
                     frozen: r.get::<_, i64>(7)? != 0, extract_model: r.get(8)?, batch: r.get(9)?, prompt_version: r.get(10)?,
                     faith_model: r.get(11)?, check_model: r.get(12)?, check_version: r.get(13)?, sample_seed: r.get(14)?,
                     sample_per_stratum: r.get(15)?, reuse_checks: r.get::<_, i64>(16)? != 0, reuse_gate: r.get(17)?,
+                    start_hhmm: r.get(18)?,
                 })
             },
         )?)
@@ -195,12 +200,12 @@ pub fn set(conn: &Connection, field: &str, value: &str, reason: &str) -> Result<
         Kind::Int => rusqlite::types::Value::Integer(value.parse().with_context(|| format!("{field}: not an integer: {value}"))?),
     };
     match field {
-        "until_hhmm" => {
+        "until_hhmm" | "start_hhmm" => {
             let ok = value.split_once(':').is_some_and(|(h, m)| {
                 h.len() == 2 && m.len() == 2 && h.parse::<u32>().is_ok_and(|h| h < 24) && m.parse::<u32>().is_ok_and(|m| m < 60)
             });
             if !ok {
-                bail!("until must be HH:MM");
+                bail!("{} must be HH:MM", if field == "until_hhmm" { "until" } else { "start" });
             }
         }
         "jobs" if !["1", "2", "auto"].contains(&value) => bail!("jobs must be 1, 2 or auto"),
@@ -839,7 +844,7 @@ pub fn status(conn: &Connection) -> Result<Value> {
 
 pub(crate) fn config_json(c: &Config) -> Value {
     json!({
-        "until": c.until_hhmm, "budget": c.budget, "weekly_cap": c.weekly_cap, "weekly_ceiling": c.weekly_ceiling,
+        "start": c.start_hhmm, "until": c.until_hhmm, "budget": c.budget, "weekly_cap": c.weekly_cap, "weekly_ceiling": c.weekly_ceiling,
         "check_share": c.check_share, "pause_when_active": c.pause_when_active, "jobs": c.jobs, "frozen": c.frozen,
         "extract_model": c.extract_model, "batch": c.batch, "prompt_version": c.prompt_version, "faith_model": c.faith_model,
         "check_model": c.check_model, "check_version": c.check_version, "sample_seed": c.sample_seed,

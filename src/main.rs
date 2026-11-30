@@ -4,6 +4,7 @@
 
 mod admin;
 mod adminauth;
+mod adminlive;
 mod analyze;
 mod claimaudit;
 mod claims;
@@ -288,7 +289,16 @@ enum NightCmd {
         /// Don't pause while Claude is in use on this machine (for manual daytime runs).
         #[arg(long)]
         no_pause: bool,
+        /// Timer mode (every 5 min): start only inside the configured window (start–until), if no
+        /// runner is active and this window had no scheduled run yet; otherwise exit quietly.
+        #[arg(long)]
+        scheduled: bool,
+        /// Started by hand (admin page): does not count as this window's scheduled run.
+        #[arg(long)]
+        manual: bool,
     },
+    /// What the admin page's live panel shows: active run, current jobs, live ETA per step (JSON).
+    Live,
     /// Queue counts per stage / status / priority, last nights, failed jobs, sample progress, ETA.
     Status {
         #[arg(long)]
@@ -305,6 +315,15 @@ enum NightCmd {
         /// Window end, HH:MM.
         #[arg(long)]
         until: Option<String>,
+        /// Window start, HH:MM (the timer starts the runner within 5 min of it).
+        #[arg(long)]
+        start: Option<String>,
+        /// Reuse checks of repeated claims (M9): on | off
+        #[arg(long)]
+        reuse_checks: Option<String>,
+        /// Minimum audited confidence of a reused check.
+        #[arg(long)]
+        reuse_gate: Option<i64>,
         #[arg(long)]
         check_share: Option<f64>,
         /// on | off
@@ -834,8 +853,16 @@ fn main() -> Result<()> {
             let conn = db::open(&db::db_path(&cli.data_dir))?;
             nightly::ensure_tables(&conn)?;
             match cmd {
-                NightCmd::Run { until, budget, weekly_cap, dry_run, no_pause } => {
-                    let o = nightrun::Overrides { until, budget, weekly_cap, pause_when_active: no_pause.then_some(false) };
+                NightCmd::Run { until, budget, weekly_cap, dry_run, no_pause, scheduled, manual } => {
+                    if scheduled {
+                        if let Some(why) = nightrun::scheduled_skip(&conn, &nightrun::Clock::now(&nightrun::SystemClock))? {
+                            eprintln!("night: not starting ({why})");
+                            return Ok(());
+                        }
+                    }
+                    let o = nightrun::Overrides {
+                        until, budget, weekly_cap, pause_when_active: no_pause.then_some(false), manual, check_active: true,
+                    };
                     if dry_run {
                         nightrun::dry_run(&conn, &o)?;
                     } else {
@@ -844,6 +871,9 @@ fn main() -> Result<()> {
                             anyhow::bail!("night run stopped: failure rate above 20 %");
                         }
                     }
+                }
+                NightCmd::Live => {
+                    println!("{}", serde_json::to_string_pretty(&adminlive::live(&conn, &adminlive::now())?)?);
                 }
                 NightCmd::Status { json } => {
                     let v = nightly::status(&conn)?;
@@ -854,7 +884,7 @@ fn main() -> Result<()> {
                     }
                 }
                 NightCmd::Config {
-                    budget, weekly_cap, weekly_ceiling, until, check_share, pause_when_active, jobs, freeze, unfreeze,
+                    budget, weekly_cap, weekly_ceiling, until, start, reuse_checks, reuse_gate, check_share, pause_when_active, jobs, freeze, unfreeze,
                     extract_model, batch, extract_prompt, faith_model, check_model, check_version, sample_seed, sample_per_stratum,
                 } => {
                     let onoff = |v: &str| match v {
@@ -872,6 +902,9 @@ fn main() -> Result<()> {
                     add("weekly_cap", weekly_cap.map(|v| v.to_string()));
                     add("weekly_ceiling", weekly_ceiling.map(|v| v.to_string()));
                     add("until_hhmm", until);
+                    add("start_hhmm", start);
+                    add("reuse_checks", reuse_checks.as_deref().map(onoff).transpose()?.map(str::to_string));
+                    add("reuse_gate", reuse_gate.map(|v| v.to_string()));
                     add("check_share", check_share.map(|v| v.to_string()));
                     add("pause_when_active", pause_when_active.as_deref().map(onoff).transpose()?.map(str::to_string));
                     add("jobs", jobs);

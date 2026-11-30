@@ -65,7 +65,7 @@ function statusLine(st) {
     const reason = r.last_stop_reason;
     cls = reason === 'limit' || reason === 'error' ? reason : 'waiting';
     head = 'Wartet auf das Zeitfenster';
-    meta = `nächster Start 01:00 Europe/Berlin`;
+    meta = `nächster Start ${r.next_start || '–'}`;
     if (reason) meta += ` · letzter Stopp: ${REASON[reason] || reason}` + (r.limit_message ? ` – ${r.limit_message}` : '');
   }
   return h('div', { class: 'status-line', role: 'status' }, h('span', { class: 'dot ' + cls }), h('b', { text: head }), h('span', { class: 'meta', text: meta }));
@@ -104,20 +104,6 @@ function agreementSection(st) {
     tbl('Nach KI-Urteil', 'KI-Urteil', r.verdicts));
 }
 
-function etaSection(st) {
-  const tiles = h('div', { class: 'eta' }, ['extract', 'faith', 'check'].map((k) => {
-    const e = st.eta[k];
-    return h('div', { class: 'tile' }, h('div', { class: 'lab', text: `${STAGE[k]} – ETA` }), h('div', { class: 'val', text: etaText(e) }),
-      h('div', { class: 'lab', text: `${fmt(e.remaining)} offen` + (e.nights_observed ? ` · ${e.nights_observed} Nächte Basis` : '') }));
-  }));
-  const stale = (st.stale || []).filter((x) => x.n > 0);
-  const ru = st.reuse || {};
-  return h('div', {}, tiles,
-    // M9: checks copied from an earlier check of the same claim (no call, no cost).
-    ru.reused > 0 ? h('p', { class: 'note', text: 'Prüfungen wiederverwendet: ' + fmt(ru.reused) + ' (eigene: ' + fmt(ru.own) + ', gespart ≈ $' + fmt(ru.saved_equiv, 2) + ')' }) : null,
-    // Jobs of an old pipeline version (e.g. after switching the extraction prompt) are kept but never run.
-    stale.length ? h('p', { class: 'note', text: 'Nicht gezählt (alte Pipeline-Version, läuft nicht): ' + stale.map((x) => `${x.version} ${fmt(x.n)}`).join(', ') }) : null);
-}
 
 function nightChart(nights, budget) {
   const data = [...nights].reverse();
@@ -222,7 +208,7 @@ function logSection(st) {
 /* ---------- forms (built once; values synced while not being edited) ---------- */
 const CFG_FIELDS = [
   ['budget', 'Nacht-Budget ($)', 'number', '0.5'], ['weekly_cap', 'Wochen-Cap ($)', 'number', '1'], ['weekly_ceiling', 'Wochen-Obergrenze ($)', 'number', '1'],
-  ['until', 'Fensterende (HH:MM)', 'text'], ['check_share', 'Anteil Prüfungen (0–1)', 'number', '0.05'], ['jobs', 'Parallele Jobs', 'select', ['1', '2', 'auto']],
+  ['start', 'Fensterbeginn (HH:MM)', 'text'], ['until', 'Fensterende (HH:MM)', 'text'], ['check_share', 'Anteil Prüfungen (0–1)', 'number', '0.05'], ['jobs', 'Parallele Jobs', 'select', ['1', '2', 'auto']],
 ];
 function buildForm() {
   const msg = h('div', { class: 'msg', role: 'status' });
@@ -278,6 +264,126 @@ function buildRequest() {
   return form;
 }
 
+
+/* ---------- live panel (GET /api/live every 2 s while a run is going, else every 15 s) ---------- */
+let live = null, liveAt = 0, liveTimer = null, liveBusy = false;
+const hhmm = (d) => d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', timeZone: TZ });
+const dur = (sec) => {
+  if (sec == null || !isFinite(sec)) return '–';
+  sec = Math.max(0, Math.round(sec));
+  if (sec < 90) return `${sec} s`;
+  if (sec < 5400) return `${Math.round(sec / 60)} min`;
+  return `${fmt(sec / 3600, 1)} h`;
+};
+const liveBar = (label, frac, text) => h('div', { class: 'pbar' }, h('span', { class: 'wp', text: label }),
+  h('div', { class: 'track', role: 'progressbar', 'aria-label': label, 'aria-valuenow': Math.round(Math.min(1, frac) * 100), 'aria-valuemin': 0, 'aria-valuemax': 100 },
+    h('div', { class: 'fill' + (frac > 1 ? ' over' : ''), style: { width: Math.min(1, Math.max(0, frac)) * 100 + '%' } })),
+  h('span', { class: 'num', text }));
+
+function defaultEnd() {
+  const d = new Date(Date.now() + 2 * 3600e3);
+  d.setMinutes(Math.ceil(d.getMinutes() / 15) * 15, 0, 0);
+  return hhmm(d);
+}
+
+function startForm(l) {
+  const until = h('input', { type: 'text', value: defaultEnd(), inputmode: 'numeric', pattern: '[0-2][0-9]:[0-5][0-9]', 'aria-label': 'Ende (HH:MM)' });
+  const budget = h('input', { type: 'number', step: '0.5', min: '0.5', value: String(Math.min(2, l.window.night_budget || 2) || 2), 'aria-label': 'Budget ($)' });
+  const nopause = h('input', { type: 'checkbox', checked: true });
+  const msg = h('div', { class: 'msg', role: 'status' });
+  const btn = h('button', { type: 'submit', class: 'primary' }, 'Jetzt starten');
+  return h('form', { class: 'start-form', onsubmit: async (e) => {
+    e.preventDefault();
+    btn.disabled = true;
+    try {
+      const r = await api('/api/start', { until: until.value.trim(), budget: Number(budget.value), no_pause: nopause.checked });
+      msg.className = 'msg ok'; msg.textContent = 'Gestartet: ' + r.how;
+      setTimeout(pollLive, 1500);
+    } catch (err) { msg.className = 'msg err'; msg.textContent = 'Fehler: ' + err.message; } finally { btn.disabled = false; }
+  } },
+  h('div', { class: 'cfg' },
+    h('label', {}, 'Ende (HH:MM, deutsche Zeit)', until),
+    h('label', {}, 'Budget für diesen Lauf ($)', budget),
+    h('label', { class: 'chk' }, nopause, 'Nicht pausieren, wenn ich Claude benutze')),
+  h('p', { class: 'note', text: 'Manueller Lauf: zählt nicht als geplanter Nachtlauf, ändert die Kalibrierung nicht. Wochen-Cap gilt weiter.' }),
+  btn, msg);
+}
+
+function liveRun(l) {
+  const r = l.run, w = l.window;
+  const elapsed = (Date.now() - liveAt) / 1000;
+  const startD = parse(r.started_at), endD = r.until_at ? parse(r.until_at) : null;
+  const total = endD ? (endD - startD) / 1000 : null, gone = (Date.now() - startD) / 1000;
+  const stop = h('button', { type: 'button', onclick: async () => {
+    if (!confirm('Lauf stoppen? Der laufende Job wird noch fertig gemacht.')) return;
+    try { const x = await api('/api/stop', {}); alert(x.note || 'Stopp angefordert.'); } catch (e) { alert('Fehler: ' + e.message); }
+    pollLive();
+  } }, 'Stoppen');
+  return h('div', {},
+    h('p', {}, h('b', { text: `Lauf ${r.id}${r.manual ? ' (manuell)' : ''}` }), ` seit ${clock(r.started_at)} Uhr, Ende ${endD ? hhmm(endD) : '–'} Uhr · ${r.calls} Aufrufe · `,
+      r.paused_since ? h('b', { text: `pausiert seit ${clock(r.paused_since)} Uhr (Claude in Benutzung)` }) : 'aktiv', ' ', stop),
+    liveBar('Budget', r.budget ? r.cost / r.budget : 0, `${usd(r.cost)} / ${usd(r.budget)}`),
+    total ? liveBar('Zeit', gone / total, `noch ${dur(total - gone)}`) : null,
+    h('p', { class: 'sub-line', text: `erledigt in diesem Lauf: ${fmt(r.done.extract)} Extraktionen, ${fmt(r.done.faith)} Treue-Prüfungen, ${fmt(r.done.check)} Faktenprüfungen` }),
+    l.jobs.length ? h('div', {}, h('h3', { text: 'Gerade in Arbeit' }), l.jobs.map((j) => {
+      const el = j.elapsed + elapsed;
+      return liveBar(STAGE[j.stage] || j.stage, el / j.expected, `${dur(el)} von ~${dur(j.expected)}`);
+    }), h('p', { class: 'note', text: l.jobs.map((j) => j.item).join(', ') })) : h('p', { class: 'note', text: 'Kein Job in Arbeit (zwischen zwei Jobs oder pausiert).' }));
+}
+
+function liveEta(l) {
+  return h('div', { class: 'eta' }, ['extract', 'faith', 'check'].map((k) => {
+    const e = l.eta[k];
+    let val, sub;
+    if (e.remaining === 0) { val = 'nichts offen'; sub = ''; }
+    else if (e.within_run && e.eta_at) { val = `heute ≈ ${clock(e.eta_at)} Uhr`; sub = `in ${dur(e.hours * 3600)}`; }
+    else if (e.nights != null) {
+      const n = e.nights;
+      val = n < 1 ? '< 1 Nacht' : n >= 14 ? `≈ ${fmt(n / 7, 0)} Wochen` : `≈ ${fmt(Math.ceil(n))} Nächte`;
+      sub = e.eta_at ? `bis ca. ${parse(e.eta_at).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: TZ })}` : '';
+    } else { val = 'kein Budget'; sub = ''; }
+    const rate = `${fmt(e.rate_per_hour, e.rate_per_hour < 10 ? 1 : 0)} Jobs/h ${e.source === 'live' ? '(live)' : '(Median)'}`;
+    const lim = e.remaining === 0 ? '' : ` · begrenzt durch ${e.limited_by === 'budget' ? 'Budget' : 'Zeit'}`;
+    return h('div', { class: 'tile' + (e.source === 'live' ? ' live' : '') },
+      h('div', { class: 'lab', text: STAGE[k] }),
+      h('div', { class: 'val', text: val }),
+      h('div', { class: 'lab', text: [sub, `${fmt(e.remaining)} offen`, rate].filter(Boolean).join(' · ') + lim }));
+  }));
+}
+
+function renderLive() {
+  if (!nodes || !live) return;
+  const l = live;
+  put(nodes.dyn.live, l.active ? liveRun(l) : h('div', {},
+    h('p', {}, 'Kein Lauf aktiv. Nächster geplanter Start: ', h('b', { text: l.window.next_start }), ` · Fenster ${l.window.start}–${l.window.until} Uhr`),
+    nodes.startForm || (nodes.startForm = startForm(l))));
+  put(nodes.dyn.eta, liveEta(l));
+  const m = document.getElementById('live-stamp');
+  if (m) m.textContent = `live, Stand ${hhmm(new Date(liveAt))} Uhr` + (l.active ? ' · alle 2 s' : ' · alle 15 s');
+}
+
+async function pollLive() {
+  clearTimeout(liveTimer);
+  if (active !== 'progress') return;
+  let wasActive = live && live.active;
+  if (!liveBusy) {
+    liveBusy = true;
+    try {
+      live = await api('/api/live');
+      liveAt = Date.now();
+      if (live.active) nodes && (nodes.startForm = null);
+      renderLive();
+      if (wasActive !== live.active) refresh(); // run started/stopped: full status too
+    } catch (e) {
+      const m = document.getElementById('live-stamp');
+      if (m) m.textContent = 'Live-Daten fehlen: ' + e.message;
+    } finally { liveBusy = false; }
+  }
+  liveTimer = setTimeout(pollLive, live && live.active ? 2000 : 15000);
+}
+// the job timers tick every second between polls
+setInterval(() => { if (live && live.active && active === 'progress' && nodes) put(nodes.dyn.live, liveRun(live)); }, 1000);
+
 /* ---------- page ---------- */
 const section = (title, ...kids) => h('section', {}, h('h2', { text: title }), kids);
 
@@ -289,8 +395,9 @@ function build() {
   put(view,
     h('h1', { text: 'Nächtliche Faktenprüfung' }),
     dyn('status'),
+    section('Jetzt', dyn('live'), h('p', { class: 'note', id: 'live-stamp' })),
+    section('Geschätzte Restdauer', dyn('eta'), h('p', { class: 'note', text: 'Durchsatz live aus dem laufenden Lauf (Pausen abgezogen), sonst Median-Dauer pro Job × Zeitanteil des Schritts. Nächte = das Strengere aus Zeit (Fensterlänge) und Budget (Nachtbudget, höchstens Wochen-Cap ÷ 7).' }), dyn('eta7')),
     section('Fortschritt', dyn('progress')),
-    section('Geschätzte Restdauer', dyn('eta'), h('p', { class: 'note', text: 'Offene Jobs ÷ Durchsatz der letzten 7 Nächte (25.–75. Perzentil) – eine Spanne, kein Datum.' })),
     section('Nächte', h('div', { class: 'grid2' }, h('div', {}, h('h3', { text: 'Kosten pro Nacht' }), dyn('chart')), h('div', {}, h('h3', { text: 'Wochenverbrauch' }), dyn('weekly'))), dyn('nights')),
     section('Warteschlange', dyn('queue')),
     section('Qualität', dyn('quality')),
@@ -305,7 +412,11 @@ function render(st) {
   const d = nodes.dyn;
   put(d.status, statusLine(st));
   put(d.progress, progressSection(st));
-  put(d.eta, etaSection(st));
+  put(d.eta7, h('p', { class: 'note' }, 'Zum Vergleich, Durchsatz der letzten 7 Nächte: ',
+    ['extract', 'faith', 'check'].map((k, i) => `${i ? ' · ' : ''}${STAGE[k]} ${etaText(st.eta[k])}`).join(''),
+    (st.stale || []).some((x) => x.n > 0) ? ` · nicht gezählt (alte Version): ${st.stale.map((x) => `${x.version} ${fmt(x.n)}`).join(', ')}` : '',
+    st.reuse && st.reuse.reused > 0 ? ` · wiederverwendete Prüfungen: ${fmt(st.reuse.reused)} (≈ ${usd(st.reuse.saved_equiv)} gespart)` : ''));
+  renderLive();
   put(d.chart, nightChart(st.nights, st.config.budget));
   put(d.weekly, weeklyBar(st.weekly));
   put(d.nights, nightsTable(st));
@@ -363,7 +474,7 @@ function route() {
   }
   document.title = review ? 'btvocab – Admin: Review' : 'btvocab – Admin';
   if (review) unmountReview = mountReview(view);
-  else { put(view, h('p', { class: 'loading', text: 'Daten werden geladen …' })); refresh(); }
+  else { put(view, h('p', { class: 'loading', text: 'Daten werden geladen …' })); live = null; refresh().then(pollLive); }
 }
 
 initTheme();

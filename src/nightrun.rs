@@ -178,6 +178,10 @@ pub struct Overrides {
     pub weekly_cap: Option<f64>,
     /// Some(false): don't pause while Claude is in use (manual daytime runs).
     pub pause_when_active: Option<bool>,
+    /// Started by hand (admin page): does not use up the scheduled window, never calibrates.
+    pub manual: bool,
+    /// Refuse to start while another runner is alive (real runs; tests share one process).
+    pub check_active: bool,
 }
 
 impl Overrides {
@@ -271,7 +275,64 @@ pub fn apply_calibration(conn: &Connection, s: &RunSummary) -> Result<Calibratio
     Ok(c)
 }
 
-const RUN_COLUMNS: &[(&str, &str)] = &[("cli_version", "TEXT"), ("paused_seconds", "REAL")];
+const RUN_COLUMNS: &[(&str, &str)] = &[("cli_version", "TEXT"), ("paused_seconds", "REAL"), ("pid", "INTEGER"), ("manual", "INTEGER"), ("budget", "REAL"), ("until_at", "TEXT")];
+
+/// Is `pid` a live `btvocab … night run` process?
+pub fn runner_alive(pid: i64) -> bool {
+    std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|c| {
+        let args: Vec<&[u8]> = c.split(|b| *b == 0).collect();
+        args.iter().any(|a| a.ends_with(b"btvocab")) && args.windows(2).any(|w| w[0] == b"night" && w[1] == b"run")
+    })
+}
+
+/// The run that is going on right now: an open `night_run` row whose process is alive (rows
+/// without pid — older runs — count while younger than 10 h).
+pub fn active_run(conn: &Connection) -> Result<Option<(i64, Option<i64>)>> {
+    let rows: Vec<(i64, Option<i64>, bool)> = conn
+        .prepare("SELECT id, pid, julianday('now') - julianday(started_at) < 10.0 / 24 FROM night_run WHERE ended_at IS NULL ORDER BY id DESC")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows.into_iter().find(|(_, pid, young)| pid.map_or(*young, runner_alive)).map(|(id, pid, _)| (id, pid)))
+}
+
+/// Start of the window that contains `now`, if `now` is inside [start, until) (the window may
+/// cross midnight: 22:00–06:00).
+pub fn window_start(now: &jiff::ZonedDateTime, start: &str, until: &str) -> Result<Option<jiff::ZonedDateTime>> {
+    let hm = |s: &str| -> Result<(i8, i8)> {
+        let (h, m) = s.split_once(':').with_context(|| format!("{s:?} is not HH:MM"))?;
+        Ok((h.parse()?, m.parse()?))
+    };
+    let ((sh, sm), (uh, um)) = (hm(start)?, hm(until)?);
+    let t = (now.time().hour(), now.time().minute());
+    let (s, u) = ((sh, sm), (uh, um));
+    let inside = if s <= u { t >= s && t < u } else { t >= s || t < u };
+    if !inside {
+        return Ok(None);
+    }
+    let mut d = now.date().at(sh, sm, 0, 0).to_zoned_datetime(now.time_zone().clone())?;
+    if d > *now {
+        d = d.checked_sub(jiff::Span::new().days(1))?;
+    }
+    Ok(Some(d))
+}
+
+/// `night run --scheduled` (the timer, every 5 min): why not to start now, or None = start.
+pub fn scheduled_skip(conn: &Connection, now: &jiff::ZonedDateTime) -> Result<Option<String>> {
+    let cfg = Config::load(conn)?;
+    if cfg.frozen {
+        return Ok(Some("frozen".into()));
+    }
+    let Some(ws) = window_start(now, &cfg.start_hhmm, &cfg.until_hhmm)? else {
+        return Ok(Some(format!("outside the window {}–{}", cfg.start_hhmm, cfg.until_hhmm)));
+    };
+    if let Some((id, _)) = active_run(conn)? {
+        return Ok(Some(format!("run {id} is active")));
+    }
+    let ran: Option<i64> = conn
+        .query_row("SELECT id FROM night_run WHERE started_at >= ?1 AND COALESCE(manual, 0) = 0 ORDER BY id LIMIT 1", [utc_iso(&ws)], |r| r.get(0))
+        .optional()?;
+    Ok(ran.map(|id| format!("this window already had run {id}")))
+}
 
 pub fn ensure_tables(conn: &Connection) -> Result<()> {
     nightly::ensure_tables(conn)?;
@@ -293,7 +354,7 @@ pub fn ensure_tables(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn utc_iso(z: &jiff::ZonedDateTime) -> String {
+pub(crate) fn utc_iso(z: &jiff::ZonedDateTime) -> String {
     z.timestamp().strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
@@ -315,7 +376,7 @@ fn weekly_spend(conn: &Connection, now: &jiff::ZonedDateTime) -> Result<f64> {
 }
 
 /// Expected seconds per job of a stage: median of the last 200 done jobs, or a default.
-fn median_seconds(conn: &Connection, stage: &str) -> Result<f64> {
+pub(crate) fn median_seconds(conn: &Connection, stage: &str) -> Result<f64> {
     let mut st = conn.prepare(
         "SELECT seconds FROM job WHERE stage = ?1 AND status = 'done' AND seconds > 0 ORDER BY updated_at DESC LIMIT 200",
     )?;
@@ -390,13 +451,17 @@ impl Runner<'_> {
         if stale > 0 {
             eprintln!("night: {stale} job(s) of an earlier run back to pending");
         }
-        // Runs that were killed hard never wrote their end.
-        self.conn.execute("UPDATE night_run SET stop_reason = 'killed', ended_at = started_at WHERE ended_at IS NULL", [])?;
+        // Runs that were killed hard never wrote their end (a live runner is never touched).
+        let live = active_run(self.conn)?.map(|(id, _)| id);
+        if let Some(id) = live.filter(|_| self.overrides.check_active) {
+            anyhow::bail!("night run {id} is still active — not starting a second runner");
+        }
+        self.conn.execute("UPDATE night_run SET stop_reason = 'killed', ended_at = started_at WHERE ended_at IS NULL AND id IS NOT ?1", [live])?;
         let start = self.clock.now();
         self.conn.execute(
             "INSERT INTO night_run (started_at, calls, cost_equiv, input_tokens, output_tokens, done_extract, done_faith,
-               done_check, failed, cli_version, paused_seconds) VALUES (?1, 0, 0, 0, 0, 0, 0, 0, 0, ?2, 0)",
-            params![utc_iso(&start), self.cli_version],
+               done_check, failed, cli_version, paused_seconds, pid, manual) VALUES (?1, 0, 0, 0, 0, 0, 0, 0, 0, ?2, 0, ?3, ?4)",
+            params![utc_iso(&start), self.cli_version, std::process::id() as i64, self.overrides.manual],
         )?;
         let run_id = self.conn.last_insert_rowid();
         let mut s = RunSummary { run_id, stop_reason: String::new(), calls: 0, cost_equiv: 0.0, done: [0; 3], failed: 0, limit_message: None };
@@ -404,6 +469,8 @@ impl Runner<'_> {
         let reason = loop {
             let cfg = self.overrides.apply(Config::load(self.conn)?);
             let end = deadline(&start, &cfg.until_hhmm)?;
+            // current limits of this run (config changes apply live), for the admin page
+            self.conn.execute("UPDATE night_run SET budget = ?2, until_at = ?3 WHERE id = ?1", params![run_id, cfg.budget, utc_iso(&end)])?;
             let now = self.clock.now();
             if STOP.load(Ordering::Relaxed) {
                 break "shutdown";
@@ -603,7 +670,11 @@ pub fn run_night(conn: &Connection, data_dir: PathBuf, overrides: Overrides) -> 
         crate::reuse::backfill(conn, &cfg.pipeline())?;
     }
     let mut exec = ClaudeExecutor { data_dir };
-    let scheduled = overrides.until.is_none() && overrides.budget.is_none() && overrides.weekly_cap.is_none() && overrides.pause_when_active.is_none();
+    let scheduled = !overrides.manual
+        && overrides.until.is_none()
+        && overrides.budget.is_none()
+        && overrides.weekly_cap.is_none()
+        && overrides.pause_when_active.is_none();
     let s = Runner { conn, clock: &SystemClock, probe: &ProcProbe, exec: &mut exec, overrides, cli_version }.run()?;
     // Only plain scheduled runs calibrate; manual runs with overrides say nothing about capacity.
     if scheduled {
@@ -736,6 +807,41 @@ mod tests {
         assert!(!descends_from(40, 10, &parent));
         // A real scan never reports this test process's own children; it just must not panic.
         let _ = foreign_claude_pids(std::process::id());
+    }
+
+    #[test]
+    fn window_start_handles_midnight() {
+        let at = |s: &str| s.parse::<jiff::civil::DateTime>().unwrap().to_zoned_datetime(jiff::tz::TimeZone::UTC).unwrap();
+        assert_eq!(window_start(&at("2026-12-01T01:00"), "01:00", "10:00").unwrap(), Some(at("2026-12-01T01:00")));
+        assert_eq!(window_start(&at("2026-12-01T09:59"), "01:00", "10:00").unwrap(), Some(at("2026-12-01T01:00")));
+        assert_eq!(window_start(&at("2026-12-01T10:00"), "01:00", "10:00").unwrap(), None);
+        assert_eq!(window_start(&at("2026-12-01T00:30"), "01:00", "10:00").unwrap(), None);
+        // 22:00–06:00
+        assert_eq!(window_start(&at("2026-12-01T23:00"), "22:00", "06:00").unwrap(), Some(at("2026-12-01T22:00")));
+        assert_eq!(window_start(&at("2026-12-02T05:00"), "22:00", "06:00").unwrap(), Some(at("2026-12-01T22:00")));
+        assert_eq!(window_start(&at("2026-12-02T12:00"), "22:00", "06:00").unwrap(), None);
+    }
+
+    #[test]
+    fn scheduled_starts_once_per_window_and_never_beside_a_live_runner() {
+        let c = db(1);
+        let at = |s: &str| s.parse::<jiff::civil::DateTime>().unwrap().to_zoned_datetime(jiff::tz::TimeZone::UTC).unwrap();
+        let skip = |t: &str| scheduled_skip(&c, &at(t)).unwrap();
+        assert!(skip("2026-12-01T00:30").unwrap().starts_with("outside"));
+        assert_eq!(skip("2026-12-01T01:05"), None);
+        // a manual run before the window does not use it up; a scheduled run inside does
+        c.execute("INSERT INTO night_run(started_at, ended_at, manual) VALUES ('2026-12-01T00:10:00Z', '2026-12-01T00:20:00Z', 1)", []).unwrap();
+        assert_eq!(skip("2026-12-01T01:05"), None);
+        c.execute("INSERT INTO night_run(started_at, ended_at, manual) VALUES ('2026-12-01T01:00:00Z', '2026-12-01T02:00:00Z', 0)", []).unwrap();
+        assert!(skip("2026-12-01T03:00").unwrap().contains("already"));
+        assert_eq!(skip("2026-12-02T01:00"), None); // next night
+        // an open run with a live runner process blocks; a dead pid does not
+        let me = std::process::id() as i64; // the test binary is not "btvocab night run"
+        c.execute("INSERT INTO night_run(started_at, pid) VALUES ('2026-12-02T00:59:00Z', ?1)", [me]).unwrap();
+        assert!(!runner_alive(me));
+        assert_eq!(active_run(&c).unwrap(), None);
+        c.execute("UPDATE night_config SET frozen = 1", []).unwrap();
+        assert_eq!(skip("2026-12-02T01:00").as_deref(), Some("frozen"));
     }
 
     #[test]

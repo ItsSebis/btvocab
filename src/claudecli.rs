@@ -17,6 +17,27 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
+
+/// The `claude` binary: `BTVOCAB_CLAUDE_BIN`, else `claude` on PATH, else the usual per-user
+/// install locations (systemd user units get a minimal PATH without ~/.local/bin).
+pub fn claude_bin() -> String {
+    if let Ok(b) = std::env::var("BTVOCAB_CLAUDE_BIN") {
+        return b;
+    }
+    let on_path = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("claude").is_file()));
+    if !on_path {
+        if let Some(home) = std::env::var_os("HOME") {
+            let home = std::path::PathBuf::from(home);
+            for c in [home.join(".local/bin/claude"), home.join(".claude/local/claude")] {
+                if c.is_file() {
+                    return c.to_string_lossy().into_owned();
+                }
+            }
+        }
+    }
+    "claude".into()
+}
+
 /// A subscription usage limit was hit ("You've hit your 5-hour limit · resets 11:10am (UTC)").
 /// Returned inside `anyhow::Error`; callers that care use `limit_hit(&err)`.
 #[derive(Debug, Clone, PartialEq)]
@@ -57,7 +78,7 @@ pub fn limit_hit(err: &anyhow::Error) -> Option<&LimitHit> {
 /// `claude --version` (for the night runner's log and a CLI-change guard).
 #[allow(dead_code)] // used by the M4 runner
 pub fn version() -> Result<String> {
-    let bin = std::env::var("BTVOCAB_CLAUDE_BIN").unwrap_or_else(|_| "claude".into());
+    let bin = claude_bin();
     let out = Command::new(&bin).arg("--version").output().with_context(|| format!("cannot start `{bin}`"))?;
     anyhow::ensure!(out.status.success(), "`{bin} --version` failed");
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
@@ -88,7 +109,7 @@ pub struct CliCall<'a> {
 pub fn run(data_dir: &Path, c: &CliCall) -> Result<CliReply> {
     let work = data_dir.join("claude-cli");
     std::fs::create_dir_all(&work)?;
-    let bin = std::env::var("BTVOCAB_CLAUDE_BIN").unwrap_or_else(|_| "claude".into());
+    let bin = claude_bin();
     let t0 = Instant::now();
     let mut cmd = Command::new(&bin);
     cmd.current_dir(&work)
