@@ -75,6 +75,12 @@ Changes this plan makes (Sebi agreed, 2026-11-30):
      about 12–15 nights instead of about 25; spec §2 corrected for double-counted speeches).
    - It is scored in the same `claims gold-eval` as v1 and v2, so it adds no extra step. Claim
      keys stay `{speech_id}#{index}`.
+   - **Measured 2026-11-30** (30 gold speeches, haiku, batch 5, one run each): output tokens
+     89.7k → 54.5k (−39 %), list-price equivalent $0.061 → $0.048 (−22 %), wall time 313 s →
+     203 s (−35 %), claims 166 → 190. Input rose 102k → 209k, mostly from extra retry turns
+     (18 vs 13), so cost fell by less than the expected 40–60 %; one run is noisy. Spot check:
+     quotes are genuine by construction; the claim wording is v2-like (one wrong office title
+     came from the model, not from v3). Backlog estimate: about 19–20 nights instead of about 25.
 2. **Adaptive calibration (M6):**
    - After a night without a limit hit, the budget rises by 50 % (night and weekly cap together).
    - After a hit, it drops to 75 % of that night's spend and freezes for 3 nights.

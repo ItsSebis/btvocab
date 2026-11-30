@@ -107,6 +107,7 @@ Plan: see PLAN.md. Data notes: docs/zenodo-cpp-bt.md.
 - M7 done (2026-11-30): `btvocab admin` local admin page (src/admin.rs, web/admin/): progress, nights, queue, quality, config form, manual requests. Review view = M8.
 - M8 done (2026-11-30): admin `#/review` (src/review.rs, web/admin/review.js: cards with speech context, 4 sorts + filters, keys b/k/e/n/s, j/p), `claim_review` table, AI-vs-human agreement in the quality panel; `claims alpha` merges reviews (Von Menschen geprüft / Unbestätigt – KI-Vorschlag, corrections keep the AI suggestion, bad_extraction hidden); web/factcheck.js renders them. Contract in docs/website.md.
 - [x] `claims alpha --night-config` (versions from night_config; reproduces current alpha 116 checked / 28 shown); update.sh runs it daily so reviews reach the site with the next build. Next: phase 0 (Sebi: gold labels; me: extraction v3 compact output + check v9 after the date-rule decision).
+- [x] Extraction prompt v3 (numbered sentences, compact `{s,c,t,p}` output, `q` rebuilt from the text; `--prompt-version 3`, gold-eval uses exact sentence numbers). Gold set, haiku batch 5: output −39 %, cost −22 %, time −35 %, 190 vs 166 claims. Switch via `night config --extract-prompt 3` only after gold-eval (needs Sebi's labels).
 
 ## Next
 - [ ] Historical WP 1–17: implement docs/historical.md plan (oldtext.rs segmenter, validate on WP 18 archive text vs WP 18 XML)

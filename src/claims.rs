@@ -26,7 +26,7 @@ pub fn prompt_version() -> i64 {
     PROMPT.load(std::sync::atomic::Ordering::Relaxed)
 }
 pub fn set_prompt_version(v: i64) -> Result<()> {
-    anyhow::ensure!((1..=2).contains(&v), "unknown extraction prompt version {v} (1 or 2)");
+    anyhow::ensure!((1..=3).contains(&v), "unknown extraction prompt version {v} (1, 2 or 3)");
     PROMPT.store(v, std::sync::atomic::Ordering::Relaxed);
     Ok(())
 }
@@ -238,13 +238,41 @@ Return JSON only, no prose:
 
 Rules: copy quotes exactly (same words, same spelling); list each claim ONLY ONCE — never repeat an entry; at most 25 claims, the most specific first; if there are none return {"claims":[]}."#;
 
+const SYSTEM_V3: &str = r#"You extract CHECKABLE FACTUAL CLAIMS from a German Bundestag speech, for later fact-checking. The speech is given as numbered sentences "[n] ...".
+
+A checkable factual claim asserts something about the past or present that can be verified against a record: a number or statistic, a historical event, what a law, court ruling, motion or official document says, what a named person or institution said or did, or a factual comparison.
+
+UNIT — one claim = one checkable statement: one subject, one statement, one time reference.
+- Several numbers about the same subject and period form ONE claim ("7 Millionen Binnenvertriebene und 5 Millionen Flüchtlinge" = one claim about displacement).
+- Different subjects or periods are separate claims.
+- Do not split one sentence into fragments; do not merge different topics.
+
+NOT claims (skip them):
+- opinions and evaluations ("katastrophal", "gescheitert", "ein guter Tag"),
+- demands, plans, intentions, goals and promises ("wir werden", "wir wollen an 100 Milliarden herangehen"),
+- predictions and hypotheticals,
+- causal attributions and motives ("dank unserer Politik", "weil die Regierung versagt hat") — but a factual core in the same sentence (e.g. a figure) is a claim,
+- personal anecdotes and perceptions of the speaker ("als ich den Antrag las", "ich war gestern in …"),
+- rhetorical questions, procedural remarks and steps (referral to a committee, order of votes), thanks, greetings.
+Descriptions of a motion, bill or the opponent's proposal ARE claims (type "rechtlich"; source: the Drucksache or the law).
+
+Return JSON only, no prose. Be brief: no quotes, the sentence numbers locate the claim.
+{"claims":[{"s":[<number(s) of the sentence(s) that state the claim, usually one>],"c":"<the claim as one neutral, self-contained German sentence: who/what, when, where>","t":"statistik|historisch|rechtlich|zitat|ereignis|vergleich","p":"<period the claim refers to, e.g. 2024, Oktober 2025, seit 2020, aktuell (= at the speech date), or empty>"}]}
+
+Rules: only sentence numbers that exist in this speech; list each claim ONLY ONCE — never repeat an entry; at most 25 claims, the most specific first; if there are none return {"claims":[]}."#;
+
+
 /// System prompt of the current extraction prompt version.
 pub fn system_prompt() -> &'static str {
     system_prompt_v(prompt_version())
 }
 
 fn system_prompt_v(version: i64) -> &'static str {
-    if version >= 2 { SYSTEM_V2 } else { SYSTEM_V1 }
+    match version {
+        3.. => SYSTEM_V3,
+        2 => SYSTEM_V2,
+        _ => SYSTEM_V1,
+    }
 }
 
 const BATCH_FORMAT: &str = r#"
@@ -256,8 +284,54 @@ const BATCH_SCHEMA_V1: &str = r#"{"type":"object","properties":{"speeches":{"typ
 
 const BATCH_SCHEMA_V2: &str = r#"{"type":"object","properties":{"speeches":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"claims":{"type":"array","items":{"type":"object","properties":{"q":{"type":"string"},"c":{"type":"string"},"t":{"type":"string","enum":["statistik","historisch","rechtlich","zitat","ereignis","vergleich"]},"num":{"type":"boolean"},"quantity":{"type":"string"},"unit":{"type":"string"},"ref_period":{"type":"string"},"ref_area":{"type":"string"},"src":{"type":"string"}},"required":["q","c","t","num","quantity","unit","ref_period","ref_area","src"]}}},"required":["id","claims"]}}},"required":["speeches"]}"#;
 
+const BATCH_SCHEMA_V3: &str = r#"{"type":"object","properties":{"speeches":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"claims":{"type":"array","items":{"type":"object","properties":{"s":{"type":"array","items":{"type":"integer","minimum":1}},"c":{"type":"string"},"t":{"type":"string","enum":["statistik","historisch","rechtlich","zitat","ereignis","vergleich"]},"p":{"type":"string"}},"required":["s","c","t","p"]}}},"required":["id","claims"]}}},"required":["speeches"]}"#;
+
 fn batch_schema_v(version: i64) -> &'static str {
-    if version >= 2 { BATCH_SCHEMA_V2 } else { BATCH_SCHEMA_V1 }
+    match version {
+        3.. => BATCH_SCHEMA_V3,
+        2 => BATCH_SCHEMA_V2,
+        _ => BATCH_SCHEMA_V1,
+    }
+}
+
+/// Sentences of a speech as numbered for prompt v3 (same splitting as the gold set:
+/// `text::sentences`, trimmed, non-empty; numbered from 1).
+pub fn numbered_sentences(text: &str) -> Vec<&str> {
+    crate::text::sentences(text).into_iter().map(str::trim).filter(|x| !x.is_empty()).collect()
+}
+
+/// Prompt v3 reply → the stored claim format shared by all versions: `q` = the referenced
+/// sentences verbatim (so quotes are always genuine), `num` = the claim contains a digit,
+/// `ref_period` = `p`, `s` kept (1-based sentence numbers). Claims without a valid sentence
+/// number are dropped.
+pub fn expand_v3(text: &str, claims: &Value) -> Value {
+    let sents = numbered_sentences(text);
+    let out: Vec<Value> = claims
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| {
+            let mut ns: Vec<usize> = c["s"]
+                .as_array()?
+                .iter()
+                .filter_map(|n| n.as_u64())
+                .map(|n| n as usize)
+                .filter(|n| (1..=sents.len()).contains(n))
+                .collect();
+            ns.sort_unstable();
+            ns.dedup();
+            if ns.is_empty() {
+                return None;
+            }
+            let q = ns.iter().map(|n| sents[n - 1]).collect::<Vec<_>>().join(" ");
+            let claim = c["c"].as_str().unwrap_or("");
+            Some(json!({
+                "q": q, "c": claim, "t": c["t"], "num": claim.chars().any(|ch| ch.is_ascii_digit()),
+                "ref_period": c["p"].as_str().unwrap_or(""), "src": "", "s": ns,
+            }))
+        })
+        .collect();
+    json!({ "claims": out })
 }
 
 /// Fixed pipeline versions for the night runner (later stored in `night_config`).
@@ -320,7 +394,7 @@ pub fn extract_job(conn: &Connection, data_dir: &Path, p: &Pipeline, speeches: &
     conn.execute_batch(SCHEMA)?;
     let (model, mname, variant) = (p.extract_model.as_str(), p.ref_model(), p.ref_variant());
     let system = format!("{}{BATCH_FORMAT}", system_prompt_v(p.prompt_version));
-    let user: String = speeches.iter().map(|s| format!("=== {}\n{}\n\n", s.id, user_prompt(s))).collect();
+    let user: String = speeches.iter().map(|s| format!("=== {}\n{}\n\n", s.id, user_prompt_v(s, p.prompt_version))).collect();
     let r = crate::claudecli::run(
         data_dir,
         &crate::claudecli::CliCall { model, system: &system, user: &user, schema: batch_schema_v(p.prompt_version), tools: "", timeout: std::time::Duration::from_secs(1200) },
@@ -339,7 +413,11 @@ pub fn extract_job(conn: &Connection, data_dir: &Path, p: &Pipeline, speeches: &
             continue;
         };
         let share = s.words as f64 / words;
-        let reply = dedupe(serde_json::json!({"claims": e["claims"].clone()}));
+        let reply = if p.prompt_version >= 3 {
+            dedupe(expand_v3(&s.text, &e["claims"]))
+        } else {
+            dedupe(serde_json::json!({"claims": e["claims"].clone()}))
+        };
         conn.execute(
             "INSERT INTO claim_pilot VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?9, ?10, ?11)",
             params![
@@ -775,6 +853,17 @@ pub fn dedupe(mut v: Value) -> Value {
 }
 
 fn user_prompt(s: &PilotSpeech) -> String {
+    user_prompt_v(s, prompt_version())
+}
+
+fn user_prompt_v(s: &PilotSpeech, version: i64) -> String {
+    if version >= 3 {
+        let body: String = numbered_sentences(&s.text).iter().enumerate().map(|(i, x)| format!("[{}] {x}\n", i + 1)).collect();
+        return format!(
+            "Rede im Deutschen Bundestag, {} ({}. Wahlperiode), {} ({}). Tagesordnungspunkt: {}\n\n{body}",
+            s.date, s.wahlperiode, s.speaker, s.party, if s.top_title.is_empty() { "—" } else { &s.top_title }
+        );
+    }
     format!(
         "Rede im Deutschen Bundestag, {} ({}. Wahlperiode), {} ({}). Tagesordnungspunkt: {}\n\n{}",
         s.date, s.wahlperiode, s.speaker, s.party, if s.top_title.is_empty() { "—" } else { &s.top_title }, s.text
@@ -800,7 +889,8 @@ pub fn run(conn: &Connection, client: &mut Client, model: &str, reasoning: &str,
             continue;
         }
         let r = client.chat(model, system_prompt(), &user_prompt(&s))?;
-        let v = dedupe(extract_json(&r.content).with_context(|| format!("speech {}", s.id))?);
+        let raw = extract_json(&r.content).with_context(|| format!("speech {}", s.id))?;
+        let v = dedupe(if prompt_version() >= 3 { expand_v3(&s.text, &raw["claims"]) } else { raw });
         let n = v["claims"].as_array().map_or(0, Vec::len);
         eprintln!(
             "  {} WP {} {:<22} {:>5} words → {:>2} claims | {} in / {} out ({} reasoning) | {:.1} s | ${}",
@@ -1288,6 +1378,15 @@ pub fn gold_eval(conn: &Connection, labels: &Path) -> Result<()> {
             let mut pred = vec![false; sents.len()];
             let v: Value = serde_json::from_str(&reply)?;
             for c in v["claims"].as_array().cloned().unwrap_or_default() {
+                // v3 claims carry exact (1-based) sentence numbers — same splitting as the labels.
+                if let Some(ns) = c["s"].as_array() {
+                    for n in ns.iter().filter_map(|n| n.as_u64()) {
+                        if (1..=pred.len() as u64).contains(&n) {
+                            pred[n as usize - 1] = true;
+                        }
+                    }
+                    continue;
+                }
                 let q = norm(c["q"].as_str().unwrap_or(""));
                 if q.is_empty() {
                     continue;
@@ -1357,6 +1456,33 @@ mod tests {
     fn verbatim_normalisation() {
         assert_eq!(norm("Die  Inflation lag bei 2,2 %!"), "die inflation lag bei 2 2");
         assert!(norm("„Das ist – so – falsch“, sagte er.").contains(&norm("das ist so falsch")));
+    }
+
+    #[test]
+    fn v3_numbering_and_expansion() {
+        let text = "Die Inflation lag 2024 bei 2,2 Prozent. Das ist gut! Wir haben 3. Oktober gefeiert.";
+        assert_eq!(numbered_sentences(text).len(), 3);
+        let sp = PilotSpeech {
+            id: "x".into(), wahlperiode: 21, party: "SPD".into(), speaker: "A".into(), date: "2025-01-01".into(),
+            session: 1, top_title: String::new(), words: 15, text: text.into(),
+        };
+        let u = user_prompt_v(&sp, 3);
+        assert!(u.contains("[1] Die Inflation lag 2024 bei 2,2 Prozent.\n[2] Das ist gut!\n[3] Wir haben"), "{u}");
+        assert!(!user_prompt_v(&sp, 2).contains("[1]"));
+        let claims = serde_json::json!([
+            {"s": [1], "c": "Die Inflationsrate in Deutschland lag 2024 bei 2,2 %.", "t": "statistik", "p": "2024"},
+            {"s": [9], "c": "kaputt", "t": "ereignis", "p": ""},
+            {"s": [3, 1, 3], "c": "Am Feiertag wurde gefeiert.", "t": "ereignis", "p": ""},
+            {"s": [], "c": "leer", "t": "ereignis", "p": ""}
+        ]);
+        let v = expand_v3(text, &claims);
+        let a = v["claims"].as_array().unwrap();
+        assert_eq!(a.len(), 2);
+        assert_eq!(a[0]["q"], "Die Inflation lag 2024 bei 2,2 Prozent.");
+        assert_eq!((a[0]["num"].as_bool(), a[0]["ref_period"].as_str()), (Some(true), Some("2024")));
+        assert_eq!(a[1]["q"], "Die Inflation lag 2024 bei 2,2 Prozent. Wir haben 3. Oktober gefeiert.");
+        assert_eq!(a[1]["s"], serde_json::json!([1, 3]));
+        assert_eq!(a[1]["num"], false);
     }
 
     // --- per-job functions with a fake `claude` binary ----------------------------------------
