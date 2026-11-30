@@ -17,6 +17,51 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
+/// A subscription usage limit was hit ("You've hit your 5-hour limit · resets 11:10am (UTC)").
+/// Returned inside `anyhow::Error`; callers that care use `limit_hit(&err)`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LimitHit {
+    pub message: String,
+    /// The reset time as the CLI prints it ("11:10am (UTC)"), if any.
+    pub reset: Option<String>,
+}
+
+impl std::fmt::Display for LimitHit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "claude usage limit: {}", self.message)
+    }
+}
+impl std::error::Error for LimitHit {}
+
+/// Parse a usage-limit message out of CLI output, if there is one.
+pub fn parse_limit(text: &str) -> Option<LimitHit> {
+    let lower = text.to_lowercase();
+    let i = lower.find("hit your")?;
+    lower[i..].find("limit")?;
+    // The message is the line containing "hit your".
+    let start = text[..i].rfind('\n').map_or(0, |p| p + 1);
+    let end = text[i..].find('\n').map_or(text.len(), |p| i + p);
+    let message = text[start..end].trim().trim_matches('"').to_string();
+    let reset = lower[i..].find("resets").map(|p| {
+        let from = i + p + "resets".len();
+        text[from..end].trim().trim_matches('"').to_string()
+    }).filter(|r| !r.is_empty());
+    Some(LimitHit { message, reset })
+}
+
+/// The usage-limit hit inside an error from `run`, if that is what it is.
+pub fn limit_hit(err: &anyhow::Error) -> Option<&LimitHit> {
+    err.downcast_ref::<LimitHit>()
+}
+
+/// `claude --version` (for the night runner's log and a CLI-change guard).
+pub fn version() -> Result<String> {
+    let bin = std::env::var("BTVOCAB_CLAUDE_BIN").unwrap_or_else(|_| "claude".into());
+    let out = Command::new(&bin).arg("--version").output().with_context(|| format!("cannot start `{bin}`"))?;
+    anyhow::ensure!(out.status.success(), "`{bin} --version` failed");
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
 pub struct CliReply {
     pub value: Value,
     /// All input tokens: uncached + cache creation + cache read.
@@ -25,6 +70,8 @@ pub struct CliReply {
     pub cost_equiv: f64,
     pub seconds: f64,
     pub turns: u64,
+    /// Model ids the CLI reports having used (keys of `modelUsage`), comma-separated.
+    pub model_ids: String,
 }
 
 pub struct CliCall<'a> {
@@ -69,9 +116,23 @@ pub fn run(data_dir: &Path, c: &CliCall) -> Result<CliReply> {
     let out = child.wait_with_output()?;
     let seconds = t0.elapsed().as_secs_f64();
     let text = String::from_utf8_lossy(&out.stdout);
-    let v: Value = serde_json::from_str(text.trim()).with_context(|| {
-        format!("claude -p: no JSON result (exit {:?}): {} {}", out.status.code(), snippet(&text), snippet(&String::from_utf8_lossy(&out.stderr)))
-    })?;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let v: Value = match serde_json::from_str(text.trim()) {
+        Ok(v) => v,
+        Err(_) => {
+            if let Some(l) = parse_limit(&text).or_else(|| parse_limit(&stderr)) {
+                return Err(l.into());
+            }
+            serde_json::from_str::<Value>(text.trim()).with_context(|| {
+                format!("claude -p: no JSON result (exit {:?}): {} {}", out.status.code(), snippet(&text), snippet(&stderr))
+            })?
+        }
+    };
+    if v["is_error"] == true {
+        if let Some(l) = v["result"].as_str().and_then(parse_limit) {
+            return Err(l.into());
+        }
+    }
     if v["is_error"] == true || v["subtype"] != "success" {
         bail!("claude -p failed: {} {}", v["subtype"], snippet(&v["result"].to_string()));
     }
@@ -88,6 +149,7 @@ pub fn run(data_dir: &Path, c: &CliCall) -> Result<CliReply> {
         cost_equiv: v["total_cost_usd"].as_f64().unwrap_or(0.0),
         seconds,
         turns: v["num_turns"].as_u64().unwrap_or(0),
+        model_ids: v["modelUsage"].as_object().map(|m| m.keys().cloned().collect::<Vec<_>>().join(",")).unwrap_or_default(),
     })
 }
 
