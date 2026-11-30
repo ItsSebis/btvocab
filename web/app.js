@@ -547,18 +547,22 @@ async function pageTopics(v, params) {
     return;
   }
   const share = TE.coverage.speeches_labelled / Math.max(1, TE.coverage.speeches_total);
-  if (share < MIN_COVERAGE) {
+  // Only Wahlperioden in which at least MIN_COVERAGE of the speeches have a topic.
+  const covOf = (w) => TE.wps[w].speeches_with_topic / Math.max(1, TE.wps[w].speeches);
+  const ready = Object.keys(TE.wps).filter((w) => covOf(w) >= MIN_COVERAGE);
+  if (!ready.length) {
     put(v, ...intro, validationSection(TE.validation), h('p', { class: 'note', text: `Die Tagesordnungspunkte werden gerade von einem Sprachmodell Themen zugeordnet: bisher ${fmt(TE.coverage.titles_labelled)} von ${fmt(TE.coverage.titles_total)} (${pct(share)} der Reden). Ergebnisse erscheinen hier ab ${pct(MIN_COVERAGE)} Abdeckung. Emotionswerte ohne Themenvergleich: ` }, h('a', { href: '#/metriken?m=emo_negative', text: 'Kennzahl „Negative Emotionen“' })));
     current = null;
     return;
   }
-  const wps = Object.keys(TE.wps).map(Number).sort((a, b) => a - b);
+  const wps = ready.map(Number).sort((a, b) => a - b);
+  const pending = Object.keys(TE.wps).length - ready.length;
   const st = { wp: wps.includes(+params.get('wp')) ? +params.get('wp') : wps[wps.length - 1] };
   const topicName = new Map(TE.topics.map(([c, n]) => [c, n]));
   const cov = TE.coverage;
   const content = h('div');
   put(v, ...intro,
-    h('p', { class: 'note', text: `Themenzuordnung: ${fmt(cov.titles_labelled)} von ${fmt(cov.titles_total)} Tagesordnungspunkten (${pct(cov.speeches_labelled / Math.max(1, cov.speeches_total))} der Reden) wurden von einem Sprachmodell (${TE.model}) einem von 21 Politikfeldern des Comparative Agendas Project zugeordnet${cov.titles_labelled < cov.titles_total ? ' – die Zuordnung läuft noch, die Werte können sich ändern' : ''}. Tagesordnungspunkte ohne eigenes Thema (z. B. „Befragung der Bundesregierung“) fehlen. Nur Abgeordnete. Vor 2013 stammen die Titel aus den Textprotokollen (für rund 80 % der Reden erkennbar).` }),
+    h('p', { class: 'note', text: `Themenzuordnung: ${fmt(cov.titles_labelled)} von ${fmt(cov.titles_total)} Tagesordnungspunkten (${pct(cov.speeches_labelled / Math.max(1, cov.speeches_total))} der Reden) wurden von einem Sprachmodell (${TE.model}) einem von 21 Politikfeldern des Comparative Agendas Project zugeordnet${cov.titles_labelled < cov.titles_total ? ` – die Zuordnung läuft noch${pending ? `; ${pending} Wahlperioden erscheinen, sobald mindestens ${pct(MIN_COVERAGE)} ihrer Reden zugeordnet sind` : ''}` : ''}. Tagesordnungspunkte ohne eigenes Thema (z. B. „Befragung der Bundesregierung“) fehlen. Nur Abgeordnete. Vor 2013 stammen die Titel aus den Textprotokollen (für rund 80 % der Reden erkennbar).` }),
     h('div', { class: 'controls' }, radioChips('Wahlperiode', 'tewp', wps.map((w) => [w, `${w}.`]), st.wp, (x) => { st.wp = +x; writeParams('/emotionen', { wp: x }); build(); })),
     content);
   let draw = () => {};
@@ -588,6 +592,7 @@ async function pageTopics(v, params) {
       h('h2', { text: 'Positive Emotionen – im Vergleich zum selben Thema' }),
       posBox,
       h('h2', { text: 'Negative Emotionswörter nach Thema' }),
+      h('p', { class: 'note', text: `${pct(covOf(st.wp))} der Reden dieser Wahlperiode haben ein Thema.` }),
       h('p', { class: 'sub', text: `Je 1.000 Wörter; Themen sortiert nach dem Durchschnitt aller Fraktionen (oben = emotionalste Debatten). Leere Felder: weniger als ${MIN_CELL} Reden.` }),
       hmBox,
       h('details', { class: 'tbl' }, h('summary', { text: 'Tabelle' }),
@@ -600,7 +605,8 @@ async function pageTopics(v, params) {
       h('section', { class: 'box' },
         h('h2', { text: 'Zur Einordnung' }),
         h('ul', {},
-          h('li', { text: 'Die Emotionswerte stammen aus dem Wörterbuch ed8. Eine Stichprobe zeigt: Es zählt auch neutrale Wörter („Problem“, „Sicherheit“) und übersieht Ironie und Empörung ohne Gefühlswörter. Einzelne Reden misst es grob; im Mittel über Tausende Reden gleichen sich viele Fehler aus.' }),
+          h('li', { text: 'Die Werte in den Diagrammen stammen aus dem Wörterbuch ed8, das alle Reden abdeckt. Es zählt auch neutrale Wörter („Problem“, „Sicherheit“) und übersieht Ironie und Empörung ohne Gefühlswörter.' }),
+          h('li', { text: 'Die Prüfung oben zeigt: Ein Sprachmodell, das jeden Satz liest, findet viel größere Unterschiede zwischen den Fraktionen als das Wörterbuch – und bei ihm liegt die AfD vorn, beim Wörterbuch Die Linke. Das Modell zählt Kritik und Empörung großzügig als negative Emotion; die Rangfolge ist daher belastbarer als die absoluten Anteile.' }),
           h('li', { text: 'Die Themen hat ein Sprachmodell anhand der Titel der Tagesordnungspunkte zugeordnet; eine Stichprobe von 150 Titeln war zu rund 95 % richtig.' }),
           h('li', { text: 'Regierung oder Opposition prägt den Ton stärker als die Partei: Wer regiert, stellt eigene Vorhaben vor; wer opponiert, kritisiert.' }))));
     draw = () => {

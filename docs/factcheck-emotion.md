@@ -4,6 +4,23 @@ Status (2026-11-29): **§1a implemented** (ed8 dictionary baseline, `src/emotion
 `metrics_emotion`, on the website under Kennzahl → "Emotionen"). Everything else is still a plan;
 decisions needed are listed at the end.
 
+### 1b/1c status (2026-11-30)
+- LLM provider: OpenRouter (`src/llm.rs`, `src/llmjobs.rs`); published model in `data/llm_model.txt`
+  (now `google/gemini-2.5-flash`; free default `nvidia/nemotron-3-ultra-550b-a55b:free`).
+- Topics: all 21,318 agenda titles (XML WP 18–21 + text protocols WP 1–17) → CAP major topic.
+  Gemini vs Nemotron: 90 % agreement, κ 0.90. Manual review of 150 Nemotron labels: ≈ 97 % right
+  after prompt v2. Cost (measured): ≈ $7 for all titles, ≈ $0.02/month for new ones.
+- Emotion validation sample: 2,016 sentences (one per speech, WP 18–21 × party strata), labelled by
+  Gemini. Share of sentences with negative emotion — LLM vs dictionary: AfD 57 % vs 21 %, Linke 51 %
+  vs 24 %, Grüne 42 % vs 18 %, FDP 36 % vs 21 %, Union 29 % vs 17 %, SPD 23 % vs 17 %. The dictionary
+  compresses party differences and disagrees with the LLM on the order of AfD/Linke; agreement is
+  weak (κ 0.25 for "any negative"). Manual review of 45 Gemini labels: ≈ 85–90 % acceptable; it
+  counts criticism generously as anger and policy aims as hope/enthusiasm → trust rankings more
+  than absolute shares.
+- Full LLM labelling of every sentence (WP 18–21 ≈ 2.9 M) not done: see `btvocab llm cost`.
+- Website: page #/emotionen (topic-adjusted ed8 rates, topic × party heatmap, validation table);
+  a WP appears once ≥ 50 % of its speeches have a topic.
+
 ### 1a results (MPs only, WP 14–21)
 - Positive emotion words track **government participation**: CDU/CSU 17.0/17.5 (opposition WP 14/15)
   → 21.5 (WP 16, governing); FDP 18.6 → 22.4 (WP 17); Grüne 20.4 → 23.8 → 20.9 (WP 19/20/21).

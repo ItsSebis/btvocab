@@ -607,6 +607,8 @@ pub struct TopicEmotion {
     pub titles_labelled: usize,
     pub speeches_total: usize,
     pub speeches_labelled: usize,
+    /// wp → (speeches, speeches with a topic)
+    pub wp_coverage: BTreeMap<u16, (usize, usize)>,
     /// (wp, topic) → (speeches, mean negative, mean positive) over all parties.
     pub topic_level: BTreeMap<(u16, u16), (usize, f64, f64)>,
     /// (wp, party, topic) → (speeches, speakers, mean negative, mean positive)
@@ -715,6 +717,12 @@ pub fn topic_emotion(conn: &Connection, model: &str, wps: &[u16], iters: usize) 
         titles_labelled: lab.len(),
         speeches_total: rows.len(),
         speeches_labelled: rows.iter().filter(|r| r.topic.is_some()).count(),
+        wp_coverage: rows.iter().fold(BTreeMap::new(), |mut m, r| {
+            let e: &mut (usize, usize) = m.entry(r.wp).or_default();
+            e.0 += 1;
+            e.1 += usize::from(r.topic.is_some());
+            m
+        }),
         topic_level,
         cells,
         adjusted,
@@ -762,7 +770,9 @@ pub fn to_json(te: &TopicEmotion) -> Value {
             .filter(|((w, _), _)| *w == wp)
             .map(|((_, t), (n, neg, pos))| json!([t, n, (neg * 100.0).round() / 100.0, (pos * 100.0).round() / 100.0]))
             .collect();
-        wps.insert(wp.to_string(), json!({"adjusted": adjusted, "cells": cells, "topics": level}));
+        let (n, lab) = te.wp_coverage.get(&wp).copied().unwrap_or((0, 0));
+        wps.insert(wp.to_string(), json!({"adjusted": adjusted, "cells": cells, "topics": level,
+            "speeches": n, "speeches_with_topic": lab}));
     }
     json!({
         "model": te.model,
