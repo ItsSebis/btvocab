@@ -278,5 +278,17 @@ pub fn export(conn: &Connection, out: &Path, o: &ExportOptions) -> Result<()> {
         let _ = std::fs::remove_file(&tj);
         let _ = std::fs::remove_file(&tc);
     }
+
+    // factcheck_pilot.json — fact-check preview page (#/faktencheck), from `btvocab claims pilot`.
+    let pilot = conn.path().map(Path::new).and_then(Path::parent).map(|d| d.join("claims_pilot.json"));
+    let fj = dir.join("factcheck_pilot.json");
+    match pilot.filter(|p| p.exists()) {
+        Some(p) => {
+            std::fs::copy(&p, &fj)?;
+        }
+        None => {
+            let _ = std::fs::remove_file(&fj);
+        }
+    }
     Ok(())
 }

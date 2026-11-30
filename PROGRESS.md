@@ -78,6 +78,12 @@ Plan: see PLAN.md. Data notes: docs/zenodo-cpp-bt.md.
 - [x] Website page #/emotionen (topic-adjusted emotion, topic × party heatmap); appears when data/topic_emotion.json exists (export writes it once topics are labelled).
 - [ ] User: install deploy/systemd/btvocab-llm.service (auto-mode blocked me from installing it): `ln -s ~/projects/btvocab/deploy/systemd/btvocab-llm.service ~/.config/systemd/user/ && systemctl --user daemon-reload && systemctl --user start btvocab-llm`.
 
+## Fact-check plan + pilot (2026-11-30, user request)
+- [x] docs/factcheck-plan.md: Tier A/B/C architecture, fact density, pooled government vs opposition comparison (bloc by coalition on the speech date; stratified random review sample for any aggregate), milestones, decisions.
+- [x] `btvocab claims pilot|estimate` (src/claims.rs): 14 fixed speeches × gemini-2.5-flash, reasoning low and none → 28 requests, $0.18 billed. none: 7.8 claims/1k words, $132 for WP 18–21 (≈ 7 h), $0.95/month; low: 17.9/1k, $863. Prompt ≈ 404 + 1.60 tokens/word. llm.rs now records reasoning tokens + exact cost (usage.include).
+- [x] Preview page `#/faktencheck` (web/factcheck.js, not in nav): density by party, gov vs opp pooled, verdict badges on FICTIONAL examples only, real pilot claims all "Ungeprüft", review-queue prototype (localStorage + CSV), cost table, caveats. export copies data/claims_pilot.json → factcheck_pilot.json.
+- [ ] Next (needs Sebi's decisions, docs/factcheck-plan.md §9): prompt v2 + 30 hand-labelled speeches, then full WP 18–21 extraction.
+
 ## Next
 - [ ] Historical WP 1–17: implement docs/historical.md plan (oldtext.rs segmenter, validate on WP 18 archive text vs WP 18 XML)
 - [ ] Historical WPs 1–17: plan in docs/historical.md (structured XML exists for WP 18 on dserver → fetched, 245 protocols). Archives pp01–pp18 downloaded (data/raw/archive, 582 MB). Old notes: `fetch --archive` downloads pp01..pp18.zip from opendata list (`https://www.bundestag.de/ajax/filterlist/de/services/opendata/488214-488214?limit=50&noFilterSet=true`, hrefs `resource/blob/<id>/ppNN.zip`); old format = plain text in one tag → needs text-based speaker segmentation (Zenodo has WP18 speeches; WP1–17 only full protocols). Plan the parser as a second `ProtocolSource`.

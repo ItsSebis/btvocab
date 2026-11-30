@@ -145,7 +145,7 @@ export function trendChart(box, { wps, series, aria, colTip, colAria }) {
   put(box, svg);
 }
 
-/** Horizontal bars. items: [{label, v, aria, tip}], max shared across columns. */
+/** Horizontal bars. items: [{label, v, aria, tip, c?}] (c overrides the bar colour), max shared across columns. */
 export function bars(box, { items, max, c, dec, aria }) {
   const W = widthOf(box);
   const valW = textW(fmt(max, dec), 12.5) + 10;
@@ -160,7 +160,7 @@ export function bars(box, { items, max, c, dec, aria }) {
     const g = s('g', { class: 'mark', tabindex: 0, role: 'img', 'aria-label': it.aria },
       s('rect', { class: 'hit', x: 0, y, width: W, height: rowH, rx: 4 }),
       s('text', { class: 'lbl', x: lw - 10, y: y + rowH / 2 + 4.5, 'text-anchor': 'end', text: truncate(it.label, lw - 12, 13.5) }),
-      s('path', { d, style: { fill: c } }),
+      s('path', { d, style: { fill: it.c || c } }),
       s('text', { class: 'val', x: lw + w + 6, y: y + rowH / 2 + 4.5, text: fmt(it.v, dec) }));
     bindTip(g, it.tip);
     svg.append(g);

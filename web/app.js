@@ -1,6 +1,7 @@
 // btvocab website: hash router + pages. All content is rendered from data/*.json.
 import { h, put, fmt, pct, range, fmtDate, fmtStamp, short, color, sortParties, setPartyOrder, hideTip, tipHead, tipRow, tipNote, table } from './lib.js';
 import { dotPlot, trendChart, bars, heatmap } from './charts.js';
+import { pageFactcheck } from './factcheck.js';
 
 const MIN_SPK = 5;      // groups with fewer speakers are hidden by default ("sehr unsicher")
 const MIN_SPEECHES = 100; // interaction heatmap: hide parties with fewer speeches in the WP
@@ -670,6 +671,8 @@ async function pageTopics(v, params) {
 const PAGES = {
   '/': [pageOverview, 'Überblick'], '/metriken': [pageMetrics, 'Wortschatz & Stil'], '/woerter': [pageWords, 'Typische Wörter'],
   '/emotionen': [pageTopics, 'Emotionen'],
+  // Preview, not linked in the navigation yet (docs/factcheck-plan.md).
+  '/faktencheck': [async (v) => { current = await pageFactcheck(v, load); }, 'Faktencheck (Vorschau)'],
   '/interaktion': [pageInteraction, 'Zwischenrufe & Beifall'], '/methode': [pageMethod, 'Methode'],
 };
 let lastPath = null;

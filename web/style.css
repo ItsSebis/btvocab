@@ -231,3 +231,55 @@ dl dd { margin: 2px 0 0; color: var(--ink-2); }
 .gov-line .sep { margin: 0 4px; }
 .tag { fill: var(--ink-2); font-size: 11px; font-weight: 600; }
 .chip input:checked + span .badge.gov { background: var(--surface); color: var(--ink); border-color: var(--surface); }
+
+/* fact-check preview (#/faktencheck) */
+.preview-banner { border: 1px dashed var(--ink-2); border-radius: var(--radius); padding: 10px 14px; margin: 0 0 22px; font-size: 14.5px; color: var(--ink-2); }
+.preview-banner b { color: var(--ink); }
+.status { display: inline-block; font-size: 12px; font-weight: 650; line-height: 1.5; padding: 1px 9px; border-radius: 999px; border: 1px solid transparent; }
+.st-ok { background: #dff3e4; color: #135c2a; }
+.st-vague { background: #fbefd2; color: #6b4a00; }
+.st-wrong { background: #fbe0e0; color: #8a1620; }
+.st-review { background: #dde9fb; color: #0e3d7e; }
+.st-none { background: transparent; color: var(--ink-2); border-color: var(--grid); }
+:root[data-theme="dark"] .st-ok { background: #173d22; color: #a8e6b8; }
+:root[data-theme="dark"] .st-vague { background: #3d3112; color: #f2d58c; }
+:root[data-theme="dark"] .st-wrong { background: #46181c; color: #f5b3b8; }
+:root[data-theme="dark"] .st-review { background: #142c50; color: #b3d1fa; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .st-ok { background: #173d22; color: #a8e6b8; }
+  :root:not([data-theme="light"]) .st-vague { background: #3d3112; color: #f2d58c; }
+  :root:not([data-theme="light"]) .st-wrong { background: #46181c; color: #f5b3b8; }
+  :root:not([data-theme="light"]) .st-review { background: #142c50; color: #b3d1fa; }
+}
+.claims { display: grid; gap: 12px; grid-template-columns: 1fr; margin-top: 12px; }
+@media (min-width: 820px) { .claims { grid-template-columns: 1fr 1fr; } }
+.claim { border: 1px solid var(--grid); border-radius: var(--radius); padding: 12px 14px; background: var(--surface); min-width: 0; }
+.claim.example { background: var(--surface-alt); border-color: transparent; }
+.claim-head { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; margin-bottom: 8px; }
+.ctype { font-size: 12px; color: var(--ink-2); }
+.ctype.warn { color: var(--pc-spd); }
+.ctype.fict { margin-left: auto; font-style: italic; }
+.claim blockquote { margin: 0 0 8px; font-size: 15.5px; line-height: 1.45; overflow-wrap: anywhere; }
+.claim p { font-size: 14px; margin: 0 0 6px; overflow-wrap: anywhere; }
+.claim-src, .claim-meta { color: var(--ink-2); }
+.claim-meta { font-size: 13px !important; margin-top: 8px !important; }
+.claim-meta .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; vertical-align: 0; }
+.queue { border: 1px solid var(--grid); border-radius: var(--radius); padding: 14px 16px; margin-top: 12px; }
+.qbar { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; font-size: 14px; color: var(--ink-2); }
+.qprog { flex: 1 1 160px; height: 6px; background: var(--surface-alt); border-radius: 3px; overflow: hidden; }
+.qprog i { display: block; height: 100%; background: var(--accent); }
+.qgrid { display: grid; gap: 8px 28px; grid-template-columns: 1fr; }
+@media (min-width: 820px) { .qgrid { grid-template-columns: 1fr 1fr; } }
+.qgrid h3 { margin-top: 16px; margin-bottom: 8px; }
+.qauto { margin: 0; font-size: 14px; }
+.qauto dt { margin-top: 6px; font-size: 13px; color: var(--ink-2); }
+.qauto dd { margin: 0; color: var(--ink); }
+.qform { display: grid; gap: 10px; }
+.field { display: grid; gap: 4px; font-size: 13px; color: var(--ink-2); }
+.field input, .field textarea { font: inherit; font-size: 15px; color: var(--ink); background: var(--surface); border: 1px solid var(--grid); border-radius: 6px; padding: 7px 10px; width: 100%; }
+.field.short input { max-width: 120px; }
+.qbtns { display: flex; flex-wrap: wrap; gap: 8px; }
+.btn { font: inherit; font-size: 14.5px; border: 1px solid var(--grid); background: var(--surface); color: var(--ink); border-radius: 6px; padding: 7px 14px; cursor: pointer; }
+.btn:hover { border-color: var(--ink-2); }
+.btn.primary { background: var(--ink); color: var(--surface); border-color: var(--ink); }
+.qmsg { color: var(--pc-spd); font-size: 14px; min-height: 1em; }

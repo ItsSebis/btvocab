@@ -1,0 +1,217 @@
+# Fact-checking: implementation plan (with measured pilot)
+
+Status (2026-11-30): **plan + measured pilot + preview page**. Expands §2 of
+[factcheck-emotion.md](factcheck-emotion.md). Code so far: `src/claims.rs` (`btvocab claims pilot|estimate`),
+preview page `#/faktencheck` (`web/factcheck.js`, not linked in the navigation).
+
+Ground rule (unchanged): **no honesty ranking of parties or people.** Published are (1) fact density, which
+needs no verdicts, and (2) individual verdicts with a citable source after human review. Aggregate
+accuracy is published only from a **random, stratified review sample** (see §5), never from
+cherry-picked or fact-checker-selected claims.
+
+---
+
+## 1. Pilot: what was measured
+
+`btvocab claims pilot` sends whole speeches to `google/gemini-2.5-flash` via OpenRouter (temperature 0)
+with the extraction prompt in `src/claims.rs` (prompt v1). The sample is fixed and deterministic
+(hash of the speech id): 2 speeches each of AfD, Union, SPD, Grüne, Linke (WP 21) and FDP (WP 20),
+plus one WP 17 (SPD) and one WP 11 (Union) speech from the text archives; MPs only, 300–1,500 words.
+The exact charge per request comes from OpenRouter (`usage.cost`); tokens from `usage`.
+
+**28 requests in total (14 speeches × 2 reasoning settings), billed $0.18.**
+
+| | reasoning `none` | reasoning `low` |
+|---|---|---|
+| Words in the 14 speeches | 9,635 | 9,635 |
+| Prompt tokens | 21,083 | 21,083 |
+| Completion tokens (hidden reasoning included) | 8,040 (0) | 58,255 (41,929) |
+| Billed | **$0.026** | $0.152 |
+| Time, sequential | 38 s | 236 s |
+| Claims found | 75 (**7.8 per 1,000 words**) | 172 (17.9 per 1,000 words) |
+| Quotes found verbatim in the speech | 99 % | 90 % |
+| Numeric / statistical claims | 44 % | 27 % |
+
+Per-speech fits (least squares, both settings):
+- prompt tokens = 404 + **1.60 × words** (system prompt ≈ 400 tokens; German speech text ≈ 1.6 tokens
+  per word, not the 1.4 assumed in factcheck-emotion.md §3).
+- completion tokens: `none` = 55 + 0.76 × words; `low` = 3,106 + 1.53 × words (the reasoning budget
+  of ≈ 3,000 tokens is spent on almost every speech, whatever its length).
+- seconds: `none` = 0.5 + 0.0032 × words; `low` = 14.2 + 0.0039 × words.
+
+**Quality, first look (manual, 2 speeches compared in detail):** both settings find the same core
+numbers. `low` splits more finely (one claim per number or per sub-statement) and adds situation
+descriptions ("Syria has no medical care"); `none` merges related numbers into one claim. So
+**fact density depends on how claims are cut up.** Prompt v2 must define the unit (see §3), and
+densities are only comparable within one model + prompt version. Visible false positives in both:
+personal anecdotes ("Als ich diesen Antrag las …") typed as events; descriptions of an opponent's
+motion ("Sie wollen § 304 StGB …") are borderline (checkable against the Drucksache).
+
+## 2. Cost, tokens and runtime for the full corpus (extrapolated from the pilot)
+
+Applied to the real word counts of the analysis population (speeches ≥ 50 words, chair-free,
+de-duplicated, government speeches included), with list prices $0.30 / $2.50 per 1M tokens
+in/out, 8 parallel requests:
+
+| Scope | Speeches | Words | Tokens in / out (`none`) | Cost `none` | Cost `low` | Runtime `none` (`low`) | Expected claims (`none`) |
+|---|---|---|---|---|---|---|---|
+| WP 18–21 (2013–today) | 83,956 | 46.7 M | 109 M / 40 M | **$132** | $863 | 6.7 h (48 h) | ≈ 363,000 (≈ 160,000 numeric) |
+| WP 1–17 (1949–2013) | 237,697 | 154.3 M | 343 M / 130 M | $427 | $2,540 | 21.5 h (5.7 d) | ≈ 1.2 M |
+| All 1949–today | 321,653 | 201.0 M | 452 M / 169 M | $559 | $3,404 | 28 h (7.7 d) | ≈ 1.56 M |
+| Ongoing per month | ≈ 730 | 0.3 M | 0.8 M / 0.3 M | **$0.95** | $7.16 | 3 min | ≈ 2,500 |
+
+Notes:
+- Reproduce: `btvocab claims estimate [--reasoning low|none] [--concurrency N]`; writes
+  `data/claims_pilot.json` (also used by the website). Uncertainty: the pilot is 14 speeches →
+  treat as ± 30 %; output length varies more than input length.
+- Input is ≈ 75 % of the `none` bill, so cheaper input helps most. Options to evaluate: Google's own
+  Batch API for Gemini (advertised as 50 % off, results within 24 h; would need a second client —
+  check terms and prices before relying on it), or a cheaper model for the first pass. Prompt caching
+  does not matter (the shared prefix is only ≈ 400 tokens).
+- Compared with the earlier desk estimate (factcheck-emotion.md §3: claims WP 18–21 ≈ $7 Haiku /
+  $290 Opus 5.5 in batch), Gemini 2.5 Flash without reasoning sits in between, at **≈ $132**.
+- Recommendation: start with WP 18–21, reasoning `none`, prompt v2, **after** the human validation
+  in §3 shows its recall is acceptable. Historical WPs only after that (OCR text, other register).
+
+## 3. Claim extraction (feeds fact density and Tiers B/C)
+
+Unit: **one checkable proposition** = one subject, one predicate, one time reference. Lists of
+numbers about the same subject and time are one claim (as `none` does now); different subjects are
+separate claims. Prompt v2 additions: exclude personal anecdotes and the speaker's perception;
+type "description of a motion/bill" as `rechtlich` with the Drucksache as source; add structured
+fields for Tier B: `quantity`, `unit`, `ref_time`, `ref_area`.
+
+Validation before the full run (≈ 4–5 h of human time):
+1. Hand-label 30 speeches (stratified by party, ≈ 20,000 words): mark every checkable claim.
+2. Compute precision/recall of `none` and `low` against the hand labels; report them on the methods page.
+3. Choose the setting; publish the error rates next to the fact-density chart.
+
+Storage (new tables, same pattern as `llm_label`):
+- `claim(claim_id, speech_id, model, prompt_version, idx, quote, claim, type, numeric, source_hint,
+  quantity, unit, ref_time, ref_area, verbatim)`; one row per claim; `verbatim = 0` triggers a fix-up
+  (fuzzy match back to the speech text, otherwise drop the quote).
+- `claim_run(speech_id, model, prompt_version, prompt_tokens, completion_tokens, cost, seconds)` so a
+  speech with zero claims counts as processed.
+
+## 4. Fact density (always publishable)
+
+- Per speech: claims / words × 1,000. Per WP × party: speaker-level mean with 95 % speaker-cluster
+  bootstrap CI, same machinery as MTLD (`stats::speaker_bootstrap`). Also by claim type (stacked
+  shares) and the numeric share.
+- **Government vs opposition, pooled** (new, see §6): the same metric for the two blocs.
+- Controls shown alongside: topic (CAP topic of the agenda item, already labelled), speech length,
+  government role. Budget debates are number-heavy, so within-topic comparison (like the emotions
+  page) is the fair one.
+- Website: `#/faktencheck` (preview built): dot plot per party with CIs, bloc comparison, trend over
+  WPs, claim browser with filters (party, type, WP), every claim linked to its Plenarprotokoll PDF.
+
+## 5. Verdicts: three tiers
+
+### Tier A — professional fact-checks (ClaimReview)
+- **Discovery:** Google Fact Check Tools API `claims:search` (free key; parameters `query`,
+  `languageCode=de`, `reviewPublisherSiteFilter`, `maxAgeDays`, paging) per MdB surname and per
+  outlet (correctiv.org, dpa-factchecking.com, br.de/nachrichten/faktenfuchs, tagesschau.de/faktenfinder,
+  faktencheck.afp.com); plus outlet RSS feeds for items without ClaimReview markup.
+  ClaimReview gives `claimant`, `claimDate`, `text`, `textualRating`, `url`, `publisher`.
+- **Linking to speeches:** claimant → MdB via Stammdaten names (incl. name variants);
+  candidate speeches of that person within claimDate ± 14 days; score = fuzzy quote similarity
+  (normalised tokens) between the ClaimReview text and each speech sentence; top candidate → LLM
+  check "same statement?" → **human confirmation of every link** (status *In Prüfung* until then).
+  Only statements made in the Bundestag are linked; talk-show claims are out of scope.
+- **Rating normalisation:** map `textualRating` (free text: "Falsch", "Größtenteils falsch",
+  "Fehlender Kontext", …) to *bestätigt / ungenau / widerlegt / nicht prüfbar* with a curated table;
+  always display the outlet's original rating and link; never copy article text (licence).
+- Table `factcheck_external(id, publisher, url, claimant, claim_date, text, rating_orig, rating_norm,
+  speech_id, match_score, match_status, reviewed_by, reviewed_at)`.
+- Expect tens to a few hundred links in total → individual cases only, no aggregates (fact-checkers
+  choose what they check).
+
+### Tier B — numeric claims vs official statistics (human review queue)
+- **Series catalogue** `config/series.toml`: ≈ 50 series that cover most numeric claims, each with
+  provider, table id, unit, frequency, and API call — e.g. Destatis GENESIS 61111-0001 (VPI),
+  12411-0001 (population), 81000-0001 (GDP), 71321-0001 (public debt), 12211 (Mikrozensus); BA labour
+  market statistics; BAMF asylum figures; Bundesbank time series (interest rates, Target2, debt);
+  Eurostat for EU comparisons; Bundeshaushalt (bundeshaushalt.de) for budget lines.
+- **Mapping:** an LLM call per numeric claim, constrained to the catalogue ids (JSON enum), extracts
+  series id + filters + reference period; anything outside the catalogue → "manual".
+  Pilot share of numeric claims: 44 % → ≈ 160,000 in WP 18–21. Estimated mapping cost with Gemini 2.5 Flash
+  (≈ 1,600 input tokens incl. the catalogue, ≈ 60 output): ≈ $0.0006 per claim → ≈ $100; ≈ $30 when 5 claims
+  share one request. Not measured yet.
+- **Comparison:** fetch the value for the reference period; tolerance from the stated precision
+  ("rund 3 Millionen" → ± 5 %, "5,9 Prozent" → ± 0.2 pp, "über X" → one-sided). **Vintage rule:**
+  judge against the data available on the speech date; official series get revised (example: 2022
+  inflation 7.9 % → 6.9 % after the base-year change). Use press-release archives or real-time
+  datasets (Bundesbank) where available; otherwise flag "revidiert seit der Rede".
+- The automatic comparison is only a **suggestion** in the queue; the verdict is always human.
+- **Review queue:** local tool `btvocab review serve` (localhost only, never deployed) writing to
+  `claim_review(claim_id, verdict, source_url, source_value, note, reviewer, second_reviewer, at)`.
+  The preview page shows the intended form. Rules: every verdict needs a source URL and the value;
+  *widerlegt* needs a second reviewer and triggers a message to the MP's office with 7 days to respond
+  before publication; corrections are logged publicly.
+- **Sampling for aggregates:** draw a **random sample stratified by bloc and party** (e.g. 500
+  government + 500 opposition numeric claims per WP, ≈ 35 h at 2 min per claim). Only from such a
+  sample may shares (confirmed / imprecise / refuted) be published, with Wilson CIs and the
+  statement "covers numeric claims only". Claims reviewed for other reasons (salience, Tier A) are
+  shown individually but never enter the aggregate.
+
+### Tier C — LLM triage (internal only)
+- Purpose: order the queue, not judge. An LLM (optionally with web search; billed per search, cap it)
+  scores salience (headline-worthy, repeated by several speakers) and difficulty, and drafts a note
+  for the reviewer. Output never leaves the review tool; no Tier C text is published.
+- Cost is small if limited to the review candidates (a few thousand claims ≈ a few dollars plus
+  search fees).
+
+## 6. Government vs opposition, pooled
+
+In addition to party-vs-party, every fact-check metric gets a **direct pooled comparison of the
+two blocs**:
+
+- **Bloc of a speech** = the coalition on the speech date (`config/coalitions.csv`,
+  `interactions::bloc_on`); a party that changes sides mid-WP (FDP in Nov 2024) is counted per speech.
+  Three groups: *Koalitionsfraktionen* (MPs of governing parties), *Regierungsmitglieder* (ministers,
+  state secretaries: `role_kind = 'regierung'`), *Opposition*. Default comparison: coalition MPs vs
+  opposition MPs; government members shown as a third bar (they present official numbers, which
+  would otherwise flatter the government side). fraktionslos excluded.
+- **Pooled** = sum of claims / sum of words over all speeches of the bloc (a big party weighs by its
+  speaking share), plus a speaker-mean variant; 95 % CI from a speaker-cluster bootstrap within the bloc.
+- Per WP and as a trend; the strongest evidence is **within-party role changes** (Union opposition
+  WP 20 → government WP 21; SPD, Grüne, FDP likewise), shown as paired dots.
+- Verdict aggregates per bloc come only from the stratified random sample (§5); with 500 claims per bloc
+  the CI half-width for a share is ≤ ± 4.4 pp.
+- Implemented now: `density_by_bloc` in `claims_pilot.json` and the "Regierung gegen Opposition
+  (gepoolt)" chart on the preview page (pilot: government 8.0 vs opposition 7.6 claims per 1,000 words,
+  7 speeches each — not meaningful yet).
+- The same pooled bloc row would be cheap to add to the other metrics (MTLD, emotions) in `export`;
+  proposed as a follow-up.
+
+## 7. Website (`#/faktencheck`, preview built)
+
+Sections, in order: preview banner → fact density per party → **government vs opposition pooled** →
+claim types → verdict examples with status badges (*Bestätigt, Ungenau, Widerlegt, In Prüfung*,
+plus *Ungeprüft* as the honest default) and citable sources → claim browser (real pilot claims, all
+*Ungeprüft*) → review queue prototype (stored only in the browser, CSV export) → measured cost
+table → limits and personality rights.
+
+Personality rights in the preview: verdict badges appear **only on fictional examples** (fictional MP
+"Erika Beispiel", real statistics). Real speakers appear only with *Ungeprüft* and their verbatim quote
+plus a protocol link. The page is not in the navigation; note that `deploy/update.sh` publishes
+whatever is in `build/site`, so it is reachable by URL once deployed.
+
+## 8. Milestones
+
+1. Prompt v2 + validation of extraction on 30 hand-labelled speeches (≈ 4–5 h human, < $1 LLM).
+2. Full extraction WP 18–21 (`none`, ≈ $132, ≈ 7 h) → `claim` table → fact density with CIs,
+   bloc comparison and within-topic control on the website (replaces pilot data).
+3. Tier A: Fact Check Tools API ingestion + linking + human confirmation.
+4. Tier B: series catalogue (top 50), mapping (≈ $30–100), comparison, local review tool; stratified sample.
+5. Publish reviewed claims and sample-based aggregates; correction process live.
+6. Optional: historical WPs (≈ $427), Tier C triage.
+
+## 9. Decisions needed (Sebi)
+
+- Publish individual verdicts about named MPs at all (needs review time, two reviewers for
+  *widerlegt*, a contact/correction address)? Or fact density + Tier A links only?
+- Budget: ≈ $132 for WP 18–21 extraction (+ ≈ $1/month); historical ≈ $430 more.
+- Reasoning `none` (cheap, coarser claims) vs `low` (6.5× cost, finer split) — decide after milestone 1.
+- Google Fact Check Tools API key (free).
+- Link the page in the navigation now (fact density only) or after the first reviewed claims?

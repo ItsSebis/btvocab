@@ -112,6 +112,15 @@ static COALITIONS: std::sync::LazyLock<Vec<(String, String, Vec<&'static str>)>>
             .collect()
     });
 
+/// Bloc of a party on an ISO date: "regierung" (governing party), "opposition", or None for
+/// groups outside the comparison (fraktionslos, unknown labels without a Fraktion).
+pub fn bloc_on(party: &str, date: &str) -> Option<&'static str> {
+    if party == "fraktionslos" || party.is_empty() {
+        return None;
+    }
+    Some(if coalition_on(date).contains(&party) { "regierung" } else { "opposition" })
+}
+
 /// Governing parties on an ISO date (config/coalitions.csv).
 fn coalition_on(date: &str) -> Vec<&'static str> {
     COALITIONS
@@ -280,6 +289,13 @@ mod coalition_tests {
         assert!(union < 0.05);
         assert_eq!(days("1970-01-01"), Some(0));
         assert_eq!(days("2000-03-01"), Some(11017));
+    }
+
+    #[test]
+    fn bloc_by_date() {
+        assert_eq!(bloc_on("FDP", "2023-05-10"), Some("regierung"));
+        assert_eq!(bloc_on("FDP", "2025-01-10"), Some("opposition"));
+        assert_eq!(bloc_on("fraktionslos", "2023-05-10"), None);
     }
 
     #[test]

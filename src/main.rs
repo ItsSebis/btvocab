@@ -3,6 +3,7 @@
 //! See PLAN.md for the research notes and roadmap, PROGRESS.md for status.
 
 mod analyze;
+mod claims;
 mod comments;
 mod db;
 mod dip;
@@ -177,6 +178,22 @@ enum Command {
         #[arg(long, global = true, default_value = "low")]
         reasoning: String,
     },
+    /// Fact-check pilot: extract checkable factual claims from a small fixed sample of speeches
+    /// with an LLM (OpenRouter), measure tokens/cost exactly and extrapolate to the corpus.
+    /// Writes <data-dir>/claims_pilot.json (see docs/factcheck-plan.md).
+    Claims {
+        #[command(subcommand)]
+        cmd: ClaimsCmd,
+        /// OpenRouter model id. Default: the default LLM model.
+        #[arg(long, global = true)]
+        model: Option<String>,
+        /// Reasoning effort ("none" to omit the parameter).
+        #[arg(long, global = true, default_value = "low")]
+        reasoning: String,
+        /// Parallel requests assumed for the runtime estimate (paid models allow many).
+        #[arg(long, global = true, default_value_t = 8.0)]
+        concurrency: f64,
+    },
     /// Emotion by topic: ed8 emotion rates per party relative to the average speech on the same
     /// agenda topic (needs `llm topics`). Writes <data-dir>/topic_emotion.csv.
     TopicEmotion {
@@ -218,6 +235,19 @@ enum Command {
         #[arg(long, default_value_t = 18)]
         min_wahlperiode: u16,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum ClaimsCmd {
+    /// Run the extraction on the fixed pilot sample (~14 speeches; skips speeches already done),
+    /// then print estimates and write claims_pilot.json.
+    Pilot {
+        /// Stop after this many new requests.
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+    /// Only recompute estimates and claims_pilot.json from stored pilot results (no API calls).
+    Estimate,
 }
 
 #[derive(Debug, Subcommand)]
@@ -464,6 +494,32 @@ fn main() -> Result<()> {
                     Ok(())
                 }
             }
+        }
+        Command::Claims { cmd, model, reasoning, concurrency } => {
+            let mut conn = db::open(&db::db_path(&cli.data_dir))?;
+            analyze::compute(&mut conn)?;
+            let model = model.unwrap_or_else(llm::default_model);
+            if let ClaimsCmd::Pilot { limit } = cmd {
+                let mut client = llm_client(&cli.data_dir, 1.0, &reasoning)?;
+                let n = claims::run(&conn, &mut client, &model, &reasoning, limit)?;
+                eprintln!("claims pilot: {n} new requests");
+            }
+            let mut v = claims::estimate(&conn, &model, &reasoning, concurrency)?;
+            // Other reasoning settings measured on the same speeches: estimates only (for comparison).
+            let mut alt = Vec::new();
+            for r in claims::reasoning_runs(&conn, &model)?.into_iter().filter(|r| *r != reasoning) {
+                let mut a = claims::estimate(&conn, &model, &r, concurrency)?;
+                if let Some(o) = a.as_object_mut() {
+                    o.remove("speeches");
+                    o.remove("system_prompt");
+                }
+                alt.push(a);
+            }
+            v["alternatives"] = serde_json::Value::Array(alt);
+            let out = cli.data_dir.join("claims_pilot.json");
+            claims::write(&out, &v)?;
+            eprintln!("\nwritten to {}", out.display());
+            Ok(())
         }
         Command::TopicEmotion { wahlperiode, model } => {
             let mut conn = db::open(&db::db_path(&cli.data_dir))?;

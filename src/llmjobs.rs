@@ -149,7 +149,7 @@ pub fn topic_items(conn: &Connection) -> Result<Vec<Item>> {
     Ok(out)
 }
 
-fn fnv(s: &str) -> u64 {
+pub(crate) fn fnv(s: &str) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
     for b in s.bytes() {
         h ^= u64::from(b);

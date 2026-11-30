@@ -88,7 +88,11 @@ pub struct Reply {
     /// Duration of the successful request (excluding rate-limit waits and retries).
     pub seconds: f64,
     pub prompt_tokens: u64,
+    /// Includes hidden reasoning tokens (billed as output).
     pub completion_tokens: u64,
+    pub reasoning_tokens: u64,
+    /// Exact charge in $ as reported by OpenRouter (`usage.cost`), when present.
+    pub cost: Option<f64>,
 }
 
 pub struct Client {
@@ -181,6 +185,8 @@ impl Client {
         if let Some(e) = &self.cfg.reasoning_effort {
             body["reasoning"] = json!({"effort": e, "exclude": true});
         }
+        // Ask OpenRouter to report the exact charge per request (usage accounting).
+        body["usage"] = json!({"include": true});
         let url = format!("{}/chat/completions", self.base);
         let mut failures = 0u32;
         let mut rate_limited = 0u32;
@@ -268,6 +274,8 @@ impl Client {
                 seconds,
                 prompt_tokens: v["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
                 completion_tokens: v["usage"]["completion_tokens"].as_u64().unwrap_or(0),
+                reasoning_tokens: v["usage"]["completion_tokens_details"]["reasoning_tokens"].as_u64().unwrap_or(0),
+                cost: v["usage"]["cost"].as_f64(),
             });
         }
     }

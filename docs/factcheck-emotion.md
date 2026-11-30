@@ -94,6 +94,10 @@ populism dictionary (e.g. Gründl 2022) — same pipeline.
 
 ## 2. Fact-checking (three tiers, decreasing certainty)
 
+> **Detailed implementation plan, measured pilot (real token counts and costs) and the government vs
+> opposition pooled comparison: [factcheck-plan.md](factcheck-plan.md).** The estimates in §3 below are
+> the older desk estimates.
+
 ### Tier A — existing professional fact-checks (publishable)
 - Sources: German fact-checkers that publish ClaimReview markup (to verify per outlet: CORRECTIV.
   Faktencheck, dpa-Faktencheck, BR24 #Faktenfuchs, ARD-faktenfinder, AFP Faktencheck).
