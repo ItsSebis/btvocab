@@ -265,6 +265,9 @@ enum NightCmd {
         /// Show what tonight would run, with estimated cost; changes nothing, no calls.
         #[arg(long)]
         dry_run: bool,
+        /// Don't pause while Claude is in use on this machine (for manual daytime runs).
+        #[arg(long)]
+        no_pause: bool,
     },
     /// Queue counts per stage / status / priority, last nights, failed jobs, sample progress, ETA.
     Status {
@@ -766,8 +769,8 @@ fn main() -> Result<()> {
             let conn = db::open(&db::db_path(&cli.data_dir))?;
             nightly::ensure_tables(&conn)?;
             match cmd {
-                NightCmd::Run { until, budget, weekly_cap, dry_run } => {
-                    let o = nightrun::Overrides { until, budget, weekly_cap };
+                NightCmd::Run { until, budget, weekly_cap, dry_run, no_pause } => {
+                    let o = nightrun::Overrides { until, budget, weekly_cap, pause_when_active: no_pause.then_some(false) };
                     if dry_run {
                         nightrun::dry_run(&conn, &o)?;
                     } else {

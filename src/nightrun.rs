@@ -168,6 +168,8 @@ pub struct Overrides {
     pub until: Option<String>,
     pub budget: Option<f64>,
     pub weekly_cap: Option<f64>,
+    /// Some(false): don't pause while Claude is in use (manual daytime runs).
+    pub pause_when_active: Option<bool>,
 }
 
 impl Overrides {
@@ -180,6 +182,9 @@ impl Overrides {
         }
         if let Some(w) = self.weekly_cap {
             c.weekly_cap = w;
+        }
+        if let Some(p) = self.pause_when_active {
+            c.pause_when_active = p;
         }
         c
     }
@@ -310,6 +315,8 @@ impl Runner<'_> {
         if stale > 0 {
             eprintln!("night: {stale} job(s) of an earlier run back to pending");
         }
+        // Runs that were killed hard never wrote their end.
+        self.conn.execute("UPDATE night_run SET stop_reason = 'killed', ended_at = started_at WHERE ended_at IS NULL", [])?;
         let start = self.clock.now();
         self.conn.execute(
             "INSERT INTO night_run (started_at, calls, cost_equiv, input_tokens, output_tokens, done_extract, done_faith,
@@ -494,9 +501,16 @@ pub fn dry_run(conn: &Connection, overrides: &Overrides) -> Result<()> {
 
 /// `night run`: the real thing (system clock, /proc probe, `claude -p`).
 pub fn run_night(conn: &Connection, data_dir: PathBuf, overrides: Overrides) -> Result<RunSummary> {
+    // A second signal more than 3 s after the first means "now" (one `timeout`/group kill can
+    // deliver the same signal twice within milliseconds).
+    static FIRST: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     ctrlc::set_handler(|| {
+        let first = *FIRST.get_or_init(std::time::Instant::now);
         if STOP.swap(true, Ordering::Relaxed) {
-            std::process::exit(130); // second signal: give up immediately
+            if first.elapsed() > Duration::from_secs(3) {
+                std::process::exit(130);
+            }
+            return;
         }
         eprintln!("night: stop requested — finishing the current job");
     })

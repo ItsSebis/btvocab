@@ -1,0 +1,10 @@
+[Unit]
+Description=Start the btvocab night runner at 01:00 (system time; window end from night config)
+
+[Timer]
+OnCalendar=*-*-* 01:00:00
+# A missed night is skipped, not run in the morning.
+Persistent=false
+
+[Install]
+WantedBy=timers.target

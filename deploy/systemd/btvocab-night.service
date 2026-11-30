@@ -1,0 +1,15 @@
+[Unit]
+Description=btvocab nightly fact-check runner (claude -p on the subscription; docs/nightly-factcheck-spec.md)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/projects/btvocab
+# Window end, budget and weekly cap come from `btvocab night config` (changeable without restart).
+ExecStart=%h/projects/btvocab/target/release/btvocab night run
+# Hard stop even if the runner misbehaves (window 01–10 + margin).
+RuntimeMaxSec=9h30min
+# SIGTERM only to the runner, so the running claude call can finish; then everything is killed.
+KillMode=mixed
+TimeoutStopSec=5min
+Nice=15

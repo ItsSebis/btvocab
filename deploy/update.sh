@@ -15,6 +15,7 @@ cargo build --release --quiet
 BIN=./target/release/btvocab
 log "fetch";  "$BIN" fetch --wahlperiode "$WPS"
 log "parse";  "$BIN" parse
+log "enqueue fact-check jobs"; "$BIN" claims enqueue   # cheap, no LLM calls; the night runner picks them up
 log "parse archives"; "$BIN" fetch --archive --wahlperiode "$TEXT_WPS"; "$BIN" parse --archive --wahlperiode "$TEXT_WPS"
 # LLM labelling of new agenda items runs as its own long-lived service (slow free model);
 # start it if a key is configured (no-op while it is already running; skipped if not installed).
