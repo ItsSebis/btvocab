@@ -1,6 +1,6 @@
 # Spec: nightly fact-check runner (`claude -p`) + admin page
 
-Status: draft, 2026-11-30. Builds on docs/factcheck-plan.md (§9–12) and the alpha pipeline
+Status: decided, 2026-11-30 (Sebi's decisions in §10). Builds on docs/factcheck-plan.md (§9–12) and the alpha pipeline
 (`claims cli` → `claims faithful` → `claims check` → `claims audit` → `claims alpha`).
 
 ## 1. Goal
@@ -15,7 +15,7 @@ Work through the rest of the database with the Claude subscription (`claude -p`)
 Non-goals:
 
 - No new hosting: the public site stays static, and the admin page runs locally only.
-- No API billing and no OpenRouter. An optional later hybrid is in §10.
+- No API billing and no OpenRouter: everything, extraction included, runs on the subscription (decision §10.6).
 
 ## 2. What "the rest of the DB" can realistically mean
 
@@ -31,7 +31,7 @@ Measured on this machine (Haiku via `claude -p`, list-price equivalent from `tot
 
 What this means:
 
-- **Extracting the full corpus is feasible** in roughly 1–3 months of nights. That yields fact
+- **Extracting the full corpus is feasible** in roughly 1–2 months of nights. That yields fact
   density for everything, which is the metric we can always publish.
 - **Checking every claim is not feasible.** At 100–150 checks per night it would take about 15
   years.
@@ -124,8 +124,9 @@ CREATE TABLE night_run (
 ### 5.1 Command
 
 ```
-btvocab night run [--until 07:00] [--budget 6.0] [--weekly-cap 30.0] [--jobs 1] [--dry-run]
+btvocab night run [--until 10:00] [--jobs 1] [--dry-run]   # limits from night_config, flags override
 btvocab night status          # queue counts, last nights, ETA (same data as the admin page)
+btvocab night config [--budget 10] [--weekly-cap 60] [--until 10:00] [--check-share 0.5] [--pause-when-active on|off]
 btvocab claims enqueue        # (re)build the queue from DB state + priorities
 ```
 
@@ -134,6 +135,26 @@ The `night run` loop:
 - Take the next pending job by priority and run the stage function. These are the existing code
   paths, refactored so they work on a single job.
 - Write the result and update `night_run` after every job, so killing the runner never loses work.
+
+### 5.1a Configuration (easy to change)
+
+Limits live in a one-row table `night_config` (window end, night budget, weekly cap, check share, pause on/off).
+They can be changed three ways, and every change applies from the next job, with no restart:
+- `btvocab night config …`
+- a small form on the admin page
+- flags on `night run`, which override for that one night only
+
+Defaults:
+
+| Setting | Default |
+|---|---|
+| window | 01:00–10:00 |
+| night budget | $10 equivalent |
+| weekly cap | $60 equivalent |
+| check share | 50 % |
+| pause when active | on |
+
+Haiku is cheap, so the limits start higher than in the draft. The calibration week still watches for limit hits.
 
 ### 5.2 Stop conditions
 
@@ -148,10 +169,15 @@ Checked before each job; the first that applies ends the night:
 - **Limit hit:** the CLI reply contains "hit your … limit" (seen as "You've hit your 5-hour
   limit"). The runner records the message, including any reset time, and stops for the night
   without retrying. The job goes back to `pending` and its attempt doesn't count.
-- **User active (optional, default on):** a `claude` process is running that was not started by
-  the runner, i.e. one whose working directory is not `data/claude-cli/`. The runner then pauses
-  for 15 minutes, and stops if that continues past the window end. This keeps its 5-hour windows
-  out of the way of a late-night session.
+- **User active (default on, costs no tokens):** before each job, the runner looks for a `claude`
+  process on this machine that is not its own child. It walks the process table (`/proc/*/stat`
+  for the parent pid, `/proc/*/comm`) and compares against its own child pids.
+  - If one is found, the runner starts no new job and checks again every 5 minutes, until the
+    window ends.
+  - It does **not** kill a job that is already running, because that would waste the tokens
+    already spent. The current job finishes, typically within 15–60 s, and then the runner pauses.
+  - Each pause is logged, with how long it lasted.
+  - Sessions on other machines and on claude.ai can't be detected. The limit-hit stop covers those.
 - **Queue empty.**
 
 The sequence is deliberately one job at a time (`--jobs 1`) by default. Throughput isn't the
@@ -164,7 +190,7 @@ easier.
 
 ```ini
 [Timer]
-OnCalendar=*-*-* 01:00:00
+OnCalendar=*-*-* 01:00:00   # window end comes from night_config (default 10:00)
 Persistent=false         # a missed night is skipped, not run in the morning
 ```
 
@@ -173,35 +199,41 @@ Persistent=false         # a missed night is skipped, not run in the morning
 ```ini
 [Service]
 Type=simple
-ExecStart=%h/projects/btvocab/target/release/btvocab night run --until 07:00
-RuntimeMaxSec=6h30min    # hard stop even if the runner misbehaves
+ExecStart=%h/projects/btvocab/target/release/btvocab night run
+RuntimeMaxSec=9h30min    # hard stop even if the runner misbehaves (window max 01–10 + margin)
 Nice=15
 ```
 
-- It needs the `claude` login on the workstation (it already works there) and must not collide
-  with `btvocab-update` at 07:30: `--until 07:00` plus `RuntimeMaxSec`.
+- It needs the `claude` login on the workstation, which already works there.
+- It overlaps with `btvocab-update` at 07:30. That is fine: the update doesn't use `claude`, and
+  SQLite WAL handles both writing. The runner picks up new speeches the update adds that morning
+  (`claims enqueue` runs at the end of update.sh).
+- From about 07:00 the "user active" pause matters most: a morning Claude session pauses the
+  runner automatically.
 - Concurrency: SQLite in WAL mode with `busy_timeout` 10 s, because the runner, the daily update
   and the admin server all write.
 
 ### 5.4 Calibration (phase 1, first week)
 
-- Start with a conservative `--budget 3` per night and raise it each night with no limit hit:
-  3 → 5 → 8 → … The admin page shows `stop_reason` per night, so this is visible.
+- Start with the default $10 per night. If a night ends with `limit`, lower the budget; if a week
+  has none, raise it. The admin page shows `stop_reason` per night and has the config form.
 - What we know so far: one 5-hour window handled about 100 check calls at 2 parallel without a
   limit (≈ $6 equivalent). The first attempt, at 3 parallel while an interactive session was also
   running, hit the limit after about 22.
 - The real night capacity and the effect on the weekly limit are unknown and only measurable here.
   This spec doesn't assume them.
 
-Rough capacity at about $6 per night:
+Rough capacity at $10 per night with a 50 % check share (time is not the bottleneck: 9 h hold about
+$20 of sequential work):
 
 | Work | Per night | Time needed |
 |---|---|---|
-| Extraction | ≈ 2M words ≈ 3,000 speeches | WP 18–21 in ≈ 45 nights |
-| Checks | ≈ 95 | the 3,600-claim sample in ≈ 40 nights |
+| Extraction | $5 ≈ 1.6M words ≈ 2,400 speeches | WP 18–21 in ≈ 50 nights |
+| Checks | $5 ≈ 80 | the 3,600-claim sample in ≈ 45 nights |
 
-Weekly upkeep (new speeches) is about 70 checks plus about 1 night of extraction. The default mix
-gives checks priority up to ~50 % of the night budget and fills the rest with extraction.
+Weekly upkeep (new speeches) is about 70 checks plus less than one night of extraction. Checks get
+priority up to the check share of the night budget; extraction fills the rest. Budget a check share
+doesn't use goes to extraction, and the reverse.
 
 ## 6. Admin page
 
@@ -281,6 +313,9 @@ CREATE TABLE claim_review (
 
 - `claims alpha` (later `claims export`) merges reviews:
   - Reviewed claims get the badge "Von Menschen geprüft" and the human verdict.
+  - Unreviewed AI verdicts are shown too, including "widerlegt". Every card gets a prominent label
+    "Unbestätigt – KI-Vorschlag" next to the verdict badge, in a different style from the
+    reviewed badge. The section heading carries the count ("n davon unbestätigt").
   - A correction replaces the AI verdict, and the AI suggestion stays visible underneath.
   - `bad_extraction` claims are never shown.
 - This is the step from "KI-Vorschlag" to a real verdict, as the plan requires ("verdicts only by
@@ -329,18 +364,17 @@ Tests:
   low confidence and high risk; per-party statistics use a random review subsample (e.g. 30 per
   party) to estimate AI accuracy.
 - **Named MPs:** claims stay hidden unless they pass the faithfulness gate and the audit gate, and
-  the KI-Hinweis stays. "Widerlegt" against a person ideally only goes public after human review
-  (decision below).
+  the KI-Hinweis stays. Unreviewed verdicts, including "widerlegt", are shown with a clear
+  "Unbestätigt" label (§6.4).
 
-## 10. Open decisions for Sebi
+## 10. Decisions (Sebi, 2026-11-30)
 
-1. Night window: 01:00–07:00 OK? Weekends longer?
-2. Starting budget per night and weekly cap. Suggested: start at $3, weekly cap $30 equivalent.
-   That number is only a proxy for the subscription quota.
-3. Publish "widerlegt" only after human review? Recommended: yes.
-4. Pause when you are using Claude interactively? Recommended: yes.
-5. Admin on the workstation only, or reachable from the ZimaBoard network (would need auth)?
-   Recommended: localhost only, with an SSH tunnel.
-6. Hybrid option: run extraction (the bulk of the tokens, no tools needed) on Gemini via
-   OpenRouter instead, about $130–210 real money for WP 18–21 in days instead of weeks. That keeps
-   the subscription quota for checks.
+1. **Window** 01:00–10:00.
+2. **Budget:** Haiku is cheap, so start higher ($10 a night, $60 a week, in list-price
+   equivalent), changeable without code (`night config`, admin form, flags). See §5.1a.
+3. **Unreviewed verdicts,** including "widerlegt", are shown on the public site with a clear
+   "Unbestätigt" label. The site's real audience is Sebi.
+4. **Pause** while Claude runs interactively on this machine, without wasting tokens: no new job
+   starts, and a running job finishes. See §5.2.
+5. **Admin page** on localhost only; use an SSH tunnel from other devices.
+6. **Everything runs on the subscription** (`claude -p`), extraction included. No OpenRouter.
