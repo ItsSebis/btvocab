@@ -14,6 +14,7 @@ mod db;
 mod dip;
 mod emotion;
 mod export;
+mod factpage;
 mod fetch;
 mod interactions;
 mod llm;
@@ -299,6 +300,13 @@ enum NightCmd {
     },
     /// What the admin page's live panel shows: active run, current jobs, live ETA per step (JSON).
     Live,
+    /// Data of the public fact-check page from the pipeline tables → <data-dir>/factcheck.json
+    /// (export copies it). Fetches cited sources of new checks (cached); no LLM calls.
+    Page {
+        /// Minimum audited confidence for a claim to be shown by default.
+        #[arg(long, default_value_t = 60)]
+        gate: i64,
+    },
     /// Queue counts per stage / status / priority, last nights, failed jobs, sample progress, ETA.
     Status {
         #[arg(long)]
@@ -867,10 +875,27 @@ fn main() -> Result<()> {
                         nightrun::dry_run(&conn, &o)?;
                     } else {
                         let s = nightrun::run_night(&conn, cli.data_dir.clone(), o)?;
+                        // Publish the fact-check page when this run finished anything (the publish
+                        // service rebuilds the page data and site, and pushes only on change).
+                        if s.done.iter().sum::<u32>() > 0 {
+                            publish_after_run();
+                        }
                         if s.stop_reason == "error" {
                             anyhow::bail!("night run stopped: failure rate above 20 %");
                         }
                     }
+                }
+                NightCmd::Page { gate } => {
+                    let cfg = nightly::Config::load(&conn)?;
+                    let v = factpage::build(&conn, &cfg, gate)?;
+                    let p = &v["progress"];
+                    eprintln!(
+                        "fact-check page: {} of {} speeches extracted, {} claims; {} checked ({} in the sample), {} human-reviewed",
+                        p["extracted"], p["eligible"], p["claims"], p["checked"], p["sample_checked"], p["human"]
+                    );
+                    let out = cli.data_dir.join("factcheck.json");
+                    claims::write(&out, &v)?;
+                    eprintln!("written to {}", out.display());
                 }
                 NightCmd::Live => {
                     println!("{}", serde_json::to_string_pretty(&adminlive::live(&conn, &adminlive::now())?)?);
@@ -1085,4 +1110,18 @@ fn parse_wp_list(s: &str) -> Result<Vec<u16>> {
     out.sort();
     out.dedup();
     Ok(out)
+}
+
+/// Start `btvocab-publish.service` (deploy/publish.sh: page data → site → image push on change)
+/// without waiting for it. BTVOCAB_NO_PUBLISH=1 turns it off; a missing unit is only logged.
+fn publish_after_run() {
+    if std::env::var_os("BTVOCAB_NO_PUBLISH").is_some_and(|v| v == "1") {
+        eprintln!("night: publish skipped (BTVOCAB_NO_PUBLISH=1)");
+        return;
+    }
+    match std::process::Command::new("systemctl").args(["--user", "start", "--no-block", "btvocab-publish.service"]).status() {
+        Ok(s) if s.success() => eprintln!("night: publish started (btvocab-publish.service)"),
+        Ok(s) => eprintln!("night: could not start btvocab-publish.service ({s}) — the page updates with the daily update"),
+        Err(e) => eprintln!("night: could not run systemctl ({e}) — the page updates with the daily update"),
+    }
 }

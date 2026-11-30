@@ -295,14 +295,13 @@ pub fn export(conn: &Connection, out: &Path, o: &ExportOptions) -> Result<()> {
         let _ = std::fs::remove_file(&tc);
     }
 
-    // factcheck_alpha.json — newest checked claims per party (`btvocab claims alpha`).
-    if let Some(src) = conn.path().map(Path::new).and_then(Path::parent).map(|d| d.join("factcheck_alpha.json")).filter(|p| p.exists()) {
-        std::fs::copy(&src, dir.join("factcheck_alpha.json"))?;
+    // factcheck.json — fact-check page (#/faktencheck), from `btvocab night page` (pipeline data
+    // only). The former pilot / alpha files are no longer published.
+    for old in ["factcheck_alpha.json", "factcheck_pilot.json"] {
+        let _ = std::fs::remove_file(dir.join(old));
     }
-    // factcheck_pilot.json — fact-check preview page (#/faktencheck), from `btvocab claims pilot`.
-    let pilot = conn.path().map(Path::new).and_then(Path::parent).map(|d| d.join("claims_pilot.json"));
-    let fj = dir.join("factcheck_pilot.json");
-    match pilot.filter(|p| p.exists()) {
+    let fj = dir.join("factcheck.json");
+    match conn.path().map(Path::new).and_then(Path::parent).map(|d| d.join("factcheck.json")).filter(|p| p.exists()) {
         Some(p) => {
             std::fs::copy(&p, &fj)?;
         }

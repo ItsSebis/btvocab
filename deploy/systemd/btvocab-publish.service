@@ -1,0 +1,12 @@
+[Unit]
+Description=btvocab: rebuild the website from the DB (fact-check page data) and push the image if it changed
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/projects/btvocab
+# Started by `btvocab night run` after every run that finished jobs (and by deploy/update.sh directly).
+ExecStart=%h/projects/btvocab/deploy/publish.sh
+Environment=PATH=%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+Nice=10

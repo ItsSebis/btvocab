@@ -86,10 +86,19 @@ dark `#efefef`/`#9c9c9c`; grid light `#e7e7e7`, dark `#303030`.
   Show groups with `speakers >= 5` by default (toggle to show all, flagged "sehr unsicher").
 - `words.json`: `{fields:["word","zeta","count_party","count_rest"], wps:{"<wp>":{"<party>":{tokens, over:[[word,zeta,cp,cr],…40], under:[…]}}}}`
 - `interactions.json`: `{fields:["from","to","whole","partial"], wps:{"<wp>":{speeches:{party:n}, cells:{<kind>:[[from,to,whole,partial],…]}}}, unclassified_share}`
-- `factcheck_alpha.json` (`btvocab claims alpha`; page `#/faktencheck`):
-  `{model, extract_model, check_version, gate, generated, shown, unconfirmed, parties:[{party, checked, shown, unconfirmed, claims:[C]}], iterations:[…]}`
-  with `C = {key, speech, speaker, party, date, wp, session, top, bloc, q, c, t, verdict, value, sources, note, confidence, confidence_reason, rubric, audited, evidence, shown, checked_at, faith, human, review, ai_suggestion}`.
-  Human reviews (`claim_review`, written by the admin page) are merged by `claims alpha` for the matching claim key, check model and check version:
+- `factcheck.json` (`btvocab night page`, src/factpage.rs; page `#/faktencheck`). Built only from the night pipeline's
+  tables (current config versions) — no pilot or example data; regenerated after every night run that finished jobs
+  (`btvocab-publish.service` → deploy/publish.sh) and by the daily update:
+  `{model, extract_model, faith_model, check_version, gate, generated, shown, unconfirmed, parties:[{party, checked, shown, unconfirmed, omitted, claims:[C]}],
+  progress:{eligible, extracted, claims, words, stat, faith_claims, faith_ok, strata, per_stratum, sample_target, sample_checked, checked, human, reused, wps},
+  density:[{wp, party, speeches, eligible, words, claims, stat, est, lo, hi, small, from, to}], blocs:[{wp, bloc, parties, …same}],
+  types:{t:n}, verdicts:[{group: sample|new, wp, bloc, n, counts:{verdict:n}, mean_audited, human}],
+  costs:{batch, runs, total_cost, hours, since, night_budget, weekly_cap, stages:[{stage, version, done, reused, pending, cost, median_cost, median_seconds, remaining_cost}], last_runs:[…7]},
+  iterations:[…]}`. `est/lo/hi` = claims per 1,000 words over all extracted speeches with a 95 % CI (ratio estimator over speeches);
+  `small` = < 30 speeches; the page shows a WP only from 100 extracted speeches. `parties[].claims` keeps the newest 150 per party plus
+  every human-reviewed one (`omitted` = the rest; tables count all).
+  with `C = {key, speech, speaker, party, date, wp, session, top, bloc, q, c, t, verdict, value, sources, note, confidence, confidence_reason, rubric, audited, evidence, shown, checked_at, known_at_speech, ref_period, sample, faith, human, review, ai_suggestion}`.
+  Human reviews (`claim_review`, written by the admin page) are merged for the matching claim key, check model and check version:
   - `review.state`: `unconfirmed` (no review, or only "skip") | `confirmed` | `corrected` | `not_checkable`; `review.reviewed_at`, `review.source_url` (human source, `corrected` only).
   - `human`: true for `confirmed`, `corrected`, `not_checkable`. `verdict` and `note` are the final ones: `confirmed` keeps the AI verdict; `corrected` has the human verdict and note;
     `not_checkable` has verdict "nicht prüfbar". Page: badge "Von Menschen geprüft" next to the verdict.

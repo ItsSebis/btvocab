@@ -1,42 +1,18 @@
-// Fact-check preview page (#/faktencheck). Built from data/factcheck_pilot.json (`btvocab claims pilot`).
-// Real data: claims an LLM extracted from a small pilot sample of speeches — all UNCHECKED.
-// Verdict examples are FICTIONAL (fictional speaker, clearly labelled): no verdict about a real
-// person is shown before a human review exists (docs/factcheck-plan.md, personality rights).
-import { h, put, fmt, pct, fmtDate, short, color, sortParties, tipHead, tipRow, tipNote, table } from './lib.js';
-import { bars } from './charts.js';
+// Fact-check page (#/faktencheck). Everything comes from data/factcheck.json (`btvocab night page`),
+// which is built from the night pipeline's tables after every night run: extractions, faithfulness
+// checks, AI checks with audit, human reviews (admin page), run costs. No pilot or example data.
+import { h, put, fmt, pct, fmtDate, fmtStamp, short, color, sortParties, tipHead, tipRow, tipNote, table } from './lib.js';
+import { bars, dotPlot } from './charts.js';
 
 const TYPE_DE = { statistik: 'Statistik', historisch: 'Historisch', rechtlich: 'Recht', zitat: 'Zitat', ereignis: 'Ereignis', vergleich: 'Vergleich' };
 const STATUS = {
   ok: ['Bestätigt', 'st-ok'], vague: ['Ungenau', 'st-vague'], wrong: ['Widerlegt', 'st-wrong'],
-  review: ['In Prüfung', 'st-review'], none: ['Ungeprüft', 'st-none'], na: ['Nicht prüfbar', 'st-none'],
+  na: ['Nicht prüfbar', 'st-none'],
 };
 const badge = (k) => h('span', { class: `status ${STATUS[k][1]}`, text: STATUS[k][0] });
 const pdfUrl = (s) => `https://dserver.bundestag.de/btp/${String(s.wp).padStart(2, '0')}/${String(s.wp).padStart(2, '0')}${String(s.session).padStart(3, '0')}.pdf`;
 const usd = (x) => (x == null ? '–' : x < 0.01 ? '< 0,01 $' : x < 100 ? `${fmt(x, 2)} $` : `${fmt(x, 0)} $`);
 const dur = (hrs) => (hrs < 1 ? `${fmt(hrs * 60, 0)} min` : hrs < 48 ? `${fmt(hrs, 1)} h` : `${fmt(hrs / 24, 1)} Tage`);
-
-/* Fictional verdict examples: invented speaker, real and checkable statistics. */
-const EXAMPLES = [
-  { status: 'ok', tier: 'B', quote: 'Die Inflationsrate lag im Jahresdurchschnitt 2023 bei 5,9 Prozent.',
-    claim: 'Die jährliche Inflationsrate (Verbraucherpreisindex) betrug 2023 in Deutschland 5,9 %.',
-    finding: 'Laut Statistischem Bundesamt betrug die Veränderung des Verbraucherpreisindex 2023 gegenüber dem Vorjahr +5,9 %. Abweichung: 0,0 Prozentpunkte (Toleranz ±0,2).',
-    sources: [['Destatis, GENESIS-Tabelle 61111-0001 (Verbraucherpreisindex, Jahreswerte)', 'https://www-genesis.destatis.de/datenbank/online/statistic/61111/table/61111-0001']],
-    review: 'Zwei Prüfende, übereinstimmend' },
-  { status: 'vague', tier: 'B', quote: 'Die Preise sind 2022 um fast acht Prozent gestiegen.',
-    claim: 'Die jährliche Inflationsrate betrug 2022 in Deutschland knapp 8 %.',
-    finding: 'Zunächst meldete Destatis 7,9 % (Basisjahr 2015). Mit der Umstellung auf das Basisjahr 2020 im Februar 2023 wurde der Wert auf 6,9 % revidiert. Die Aussage gibt einen veralteten Stand wieder.',
-    sources: [['Destatis, GENESIS-Tabelle 61111-0001 (Verbraucherpreisindex, Basis 2020)', 'https://www-genesis.destatis.de/datenbank/online/statistic/61111/table/61111-0001']],
-    review: 'Zwei Prüfende, übereinstimmend' },
-  { status: 'wrong', tier: 'B', quote: 'In unserem Land leben über 100 Millionen Menschen.',
-    claim: 'Deutschland hat mehr als 100 Millionen Einwohnerinnen und Einwohner.',
-    finding: 'Laut Bevölkerungsfortschreibung lebten Ende 2024 rund 83,6 Millionen Menschen in Deutschland. Abweichung: mehr als 16 Millionen.',
-    sources: [['Destatis, GENESIS-Tabelle 12411-0001 (Bevölkerungsstand)', 'https://www-genesis.destatis.de/datenbank/online/statistic/12411/table/12411-0001']],
-    review: 'Zwei Prüfende, übereinstimmend; Redner vor Veröffentlichung angeschrieben' },
-  { status: 'review', tier: 'A', quote: 'Die Bundesregierung hat die Mittel für dieses Programm halbiert.',
-    claim: 'Die Bundesregierung hat die Haushaltsmittel des Programms um die Hälfte gekürzt.',
-    finding: 'Ein veröffentlichter Faktencheck einer Redaktion bezieht sich möglicherweise auf diese Aussage. Die Zuordnung (Person, Datum, Wortlaut) wird geprüft; bis dahin kein Urteil.',
-    sources: [], review: 'Zuordnung offen' },
-];
 
 let uid = 0;
 function chips(legend, options, value, onChange) {
@@ -45,29 +21,6 @@ function chips(legend, options, value, onChange) {
     h('div', { class: 'chips' }, options.map(([v, label, sw]) => h('label', { class: 'chip' },
       h('input', { type: 'radio', name: n, value: v, checked: String(v) === String(value), onchange: () => onChange(v) }),
       h('span', {}, sw ? h('i', { style: { background: sw } }) : null, label)))));
-}
-
-function claimCard(c, s, statusKey) {
-  return h('article', { class: 'claim' },
-    h('div', { class: 'claim-head' }, badge(statusKey), h('span', { class: 'ctype', text: TYPE_DE[c.t] || c.t || '–' }),
-      c.verbatim === false ? h('span', { class: 'ctype warn', title: 'Das Zitat steht nicht wortgleich in der Rede – bei der Prüfung korrigieren.', text: 'Zitat nicht wortgleich' }) : null),
-    h('blockquote', { text: `„${c.q}“` }),
-    h('p', { class: 'claim-norm' }, h('b', { text: 'Prüfbare Aussage: ' }), c.c),
-    c.src ? h('p', { class: 'claim-src' }, 'Mögliche Prüfquelle (Vorschlag des Modells): ', h('i', { text: c.src })) : null,
-    c.suggest && statusKey === 'none' ? suggestLine(c.suggest) : null,
-    h('p', { class: 'claim-meta' }, h('i', { class: 'dot', style: { background: color(s.party) } }),
-      `${s.speaker} (${short(s.party)}) · ${fmtDate(s.date)} · `, h('a', { href: pdfUrl(s), text: `Plenarprotokoll ${s.wp}/${s.session}` })));
-}
-
-function exampleCard(e) {
-  return h('article', { class: 'claim example' },
-    h('div', { class: 'claim-head' }, badge(e.status), h('span', { class: 'ctype', text: e.tier === 'A' ? 'Ebene A: Faktencheck einer Redaktion' : 'Ebene B: amtliche Statistik' }),
-      h('span', { class: 'ctype fict', text: 'Fiktives Beispiel' })),
-    h('blockquote', { text: `„${e.quote}“` }),
-    h('p', { class: 'claim-norm' }, h('b', { text: 'Prüfbare Aussage: ' }), e.claim),
-    h('p', { class: 'claim-find' }, h('b', { text: 'Ergebnis: ' }), e.finding),
-    e.sources.length ? h('p', { class: 'claim-src' }, 'Quelle: ', e.sources.map(([t, u]) => h('a', { href: u, rel: 'noopener', text: t }))) : null,
-    h('p', { class: 'claim-meta' }, h('i', { class: 'dot', style: { background: 'var(--pc-other)' } }), `Erika Beispiel (fiktive Abgeordnete) · Prüfung: ${e.review}`));
 }
 
 const SUG = { 'bestätigt': 'ok', ungenau: 'vague', widerlegt: 'wrong', 'nicht prüfbar': 'na' };
@@ -87,20 +40,6 @@ function sourceList(g) {
     x.url ? h('a', { href: x.url, rel: 'noopener', text: x.title || x.url }) : (x.title || ''),
     x.published ? h('span', { class: 'ctype', text: ` · ${x.published}` }) : null)));
 }
-function suggestBox(g) {
-  return h('div', { class: 'suggest' },
-    h('p', {}, h('b', { text: 'KI-Vorschlag: ' }), badge(SUG[g.verdict] || 'na'), ' ', h('span', { class: 'conf', text: confText(g) }),
-      h('span', { class: 'ctype', text: ` · ${g.model}, Websuche – kein Urteil` })),
-    g.value ? h('p', {}, h('b', { text: 'Wert laut Quelle: ' }), g.value) : null,
-    g.note ? h('p', { text: g.note }) : null,
-    sourceList(g),
-    g.confidence_reason ? h('p', { class: 'claim-src' }, h('b', { text: 'Selbsteinschätzung: ' }), g.confidence_reason) : null,
-    h('p', { class: 'note', text: 'Vorschläge sind oft falsch: Quelle öffnen und selbst prüfen.' }));
-}
-const suggestLine = (g) => h('details', { class: 'sugline' },
-  h('summary', {}, 'KI-Vorschlag: ', badge(SUG[g.verdict] || 'na'), ' ', h('span', { class: 'conf', text: confText(g) })),
-  suggestBox(g));
-
 /* ---------- alpha: newest AI-checked claims per party ---------- */
 function alphaCard(a, compact) {
   const st = SUG[a.verdict] || 'na';
@@ -117,6 +56,7 @@ function alphaCard(a, compact) {
   const HUMAN_NOTE = { confirmed: 'Das KI-Urteil wurde von einem Menschen bestätigt.', corrected: 'Das Urteil wurde von einem Menschen korrigiert.', not_checkable: 'Ein Mensch hat die Aussage als nicht prüfbar eingestuft.' };
   return h('article', { class: 'claim alpha' + (compact ? ' compact' : '') + (human ? ' reviewed' : ' unreviewed') },
     h('div', { class: 'claim-head' }, badge(st), label,
+      h('span', { class: 'ctype', title: a.sample ? 'Zufällig gezogen aus allen Aussagen dieser Fraktion in dieser Wahlperiode' : 'Aus einer der neuesten Reden der Fraktion', text: a.sample ? 'Stichprobe' : 'neue Rede' }),
       human ? null : h('span', { class: 'conf strong', title: 'Geprüfte Konfidenz: Selbsteinschätzung des Modells, begrenzt durch eine Regelbewertung der Quellen und die automatische Belegprüfung', text: `Konfidenz ${a.audited} %` }),
       human ? h('span', { class: 'ctype', text: HUMAN_NOTE[state] || '' }) : null),
     h('blockquote', { text: `„${a.q}“` }),
@@ -150,199 +90,227 @@ const ITER_DE = {
   2: 'Quellen nach Ansehen, Konfidenz (Ausgangsversion)', 3: 'Quellen öffnen, wörtliche Belegzitate, Checkliste, strenges „widerlegt“',
   4: 'Ersatzseiten für amtliche Quellen, mind. drei Suchen, Checkliste zur Recherche', 5: 'wie v4, eine Behauptung je Aufruf',
   6: 'v4 + nur Quellen bis zum Redetermin', 7: 'v4 + spätere Quellen nur markiert', 8: 'Wiederholung von v5 (Rauschen messen)',
+  9: 'Datumsregel: Bezugszeitraum mit heutigen Daten, Vermerk „damals belegbar“',
 };
+// Conclusion of the iteration log, computed from the table (no hand-typed numbers).
+function iterNote(its) {
+  const by = Object.fromEntries(its.map((x) => [x.version, x]));
+  const confs = its.map((x) => x.model_conf).filter((x) => x != null);
+  const parts = [];
+  if (by[5] && by[8] && by[5].evidence_pre != null && by[8].evidence_pre != null)
+    parts.push(`v8 ist eine identische Wiederholung von v5; beide unterscheiden sich bei „Beleg gefunden“ um ${fmt(Math.abs(by[5].evidence_pre - by[8].evidence_pre) * 100, 0)} Prozentpunkte – so groß ist das Zufallsrauschen bei dieser Menge.`);
+  if (confs.length > 1) parts.push(`Die mittlere Konfidenz des Modells lag über alle Versionen zwischen ${fmt(Math.min(...confs), 0)} und ${fmt(Math.max(...confs), 0)} %.`);
+  if (by[9]) parts.push(`v9 (in Betrieb) setzt die Datumsregel um: Das Urteil bewertet die Aussage für ihren Bezugszeitraum mit den heute besten Daten, spätere Quellen zählen auch für „Beleg gefunden“ (${by[9].evidence_pre == null ? '–' : pct(by[9].evidence_pre)}); ein Vermerk sagt, ob sie schon am Tag der Rede belegbar war.`);
+  return parts.length ? h('p', { class: 'note', text: parts.join(' ') }) : null;
+}
 function iterationTable(A) {
   const its = A.iterations || [];
   if (!its.length) return null;
   const P = (x) => (x == null ? '–' : pct(x));
-  return h('details', { class: 'tbl' }, h('summary', { text: 'Wie die Prüfung verbessert wurde (Prompt-Versionen)' }),
-    h('p', { class: 'note', text: 'Jede Version hat dieselben 33 Zahlenbehauptungen aus den Pilotreden geprüft. „Beleg gefunden“ misst unabhängig vom Modell: Wir rufen die genannten Quellen selbst ab und suchen Wert bzw. Belegzitat im Text; gezählt werden nur Quellen bis zum Tag der Rede. Ziel war, dass die Konfidenz nur steigt, wenn die Belege besser werden.' }),
+  return h('div', {},
+    h('p', { class: 'note', text: `Jede Version hat dieselben ${fmt(Math.max(...its.map((x) => x.n)))} Zahlenbehauptungen einer festen Entwicklungsmenge (Pilotreden) geprüft – nicht die Aussagen oben. „Beleg gefunden“ misst unabhängig vom Modell: Wir rufen die genannten Quellen selbst ab und suchen Wert bzw. Belegzitat im Text; bis v8 zählen nur Quellen bis zum Tag der Rede. Ziel war, dass die Konfidenz nur steigt, wenn die Belege besser werden.` }),
     table('Prüf-Prompt-Versionen im Vergleich',
       [{ label: 'Version' }, { label: 'Änderung' }, { label: 'Beleg gefunden', right: true }, { label: 'Zitate echt', right: true }, { label: 'amtliche Quellen', right: true }, { label: 'Quellen nach der Rede', right: true }, { label: 'Konfidenz Modell / geprüft', right: true }],
       its.map((x) => [`v${x.version}`, ITER_DE[x.version] || '', P(x.evidence_pre), P(x.quotes_found), P(x.amtlich), P(x.post_date), `${fmt(x.model_conf, 0)} / ${fmt(x.audited_conf, 0)} %`])),
-    h('p', { class: 'note', text: 'Ergebnis: Ab v3 gibt es keine voreiligen „widerlegt“ mehr, und die Belegzitate sind fast immer echt. Die Unterschiede zwischen v3 und v8 liegen im Zufallsbereich – v5 und seine identische Wiederholung v8 unterscheiden sich um 18 Prozentpunkte. Die Konfidenz des Modells ist über alle Versionen nicht gestiegen (52–58 %). v9 setzt die Datumsregel um: Das Urteil bewertet die Aussage für ihren Bezugszeitraum mit den heute besten Daten (spätere Quellen zählen, bei v9 auch für „Beleg gefunden“), und ein Vermerk sagt, ob sie schon am Tag der Rede belegbar war. Ergebnis auf denselben 33 Behauptungen: gleiche Urteilsverteilung wie v8, Belege 70 %.' }));
+    iterNote(its));
 }
 
-const humanTotal = (A) => A.parties.reduce((n, p) => n + p.claims.filter((c) => c.human).length, 0);
-const unconfirmedTotal = (A) => A.parties.reduce((n, p) => n + p.claims.filter((c) => c.shown && !c.human).length, 0);
 
-function alphaSection(A) {
+// "claude-cli/haiku (batch5)" -> "Claude Haiku"
+const modelName = (m) => (m || '').replace(/^claude-cli\//, '').replace(/\s*\(.*\)$/, '').replace(/^(\w)(\w*)$/, (_, a, b) => `Claude ${a.toUpperCase()}${b}`);
+const usdJob = (x) => (x == null ? '–' : x < 0.01 ? `${fmt(x, 4)} $` : usd(x));
+const MIN_WP_SPEECHES = 100;
+const STAGE_DE = { extract: 'Aussagen herausziehen', faith: 'Treue-Prüfung', check: 'Faktenprüfung' };
+const VERDICTS = ['bestätigt', 'ungenau', 'widerlegt', 'nicht prüfbar'];
+
+/* ---------- checked claims per party ---------- */
+function claimsSection(A) {
   const parties = sortParties(A.parties.map((p) => p.party)).map((p) => A.parties.find((x) => x.party === p));
   const SHOWN = 3;
+  const P = A.progress;
   return h('section', {},
-    h('h2', {}, 'Neueste geprüfte Aussagen je Fraktion', h('small', { class: 'h-count', text: ` (${fmt(unconfirmedTotal(A))} davon unbestätigt)` })),
-    h('p', { class: 'sub', text: `Aus den jeweils drei neuesten Debattenreden jeder Fraktion. Ein Sprachmodell (${A.model}) hat jede Behauptung mit Websuche recherchiert. Gezeigt werden Aussagen, deren Beleg die automatische Prüfung im Quelltext wiedergefunden hat, deren geprüfte Konfidenz mindestens ${A.gate} % beträgt und bei denen ein zweiter Modelldurchlauf bestätigt hat, dass die geprüfte Aussage wirklich das wiedergibt, was in der Rede behauptet wurde (keine Fragen, keine fremden Zitate, keine hinzugedichteten Details) – dieselben Regeln für alle Fraktionen. Alle übrigen stehen darunter. Hat ein Mensch eine Aussage geprüft, steht „Von Menschen geprüft“ am Urteil und gilt sein Urteil; alle anderen tragen das Etikett „Unbestätigt – KI-Vorschlag“.` }),
+    h('h2', {}, 'Geprüfte Aussagen je Fraktion', h('small', { class: 'h-count', text: ` (${fmt(P.checked)} geprüft, ${fmt(A.unconfirmed)} davon gezeigt und unbestätigt)` })),
+    h('p', { class: 'sub', text: `Zwei Quellen: die neuesten Reden jeder Fraktion (bis zu drei je Fraktion und Woche, alle prüfbaren Aussagen) und eine Zufallsstichprobe aus allen ausgewerteten Reden (je Fraktion und Wahlperiode bis zu ${fmt(P.per_stratum)} Aussagen). Ein Sprachmodell (${modelName(A.model)}) hat jede Aussage mit Websuche recherchiert. Gezeigt werden Aussagen, deren Beleg die automatische Prüfung im Quelltext wiedergefunden hat, deren geprüfte Konfidenz mindestens ${A.gate} % beträgt und bei denen ein zweiter Modelldurchlauf bestätigt hat, dass die geprüfte Aussage wirklich das wiedergibt, was in der Rede behauptet wurde – dieselben Regeln für alle Fraktionen. Alle übrigen stehen aufgeklappt darunter. Hat ein Mensch eine Aussage geprüft, steht „Von Menschen geprüft“ am Urteil und gilt sein Urteil.` }),
     h('details', { class: 'box explainer' }, h('summary', {}, h('b', { text: 'Wie entsteht die Konfidenz?' })),
       h('ul', {},
         h('li', { text: 'Modell: die Selbsteinschätzung des Sprachmodells am Ende seiner Recherche.' }),
-        h('li', { text: 'Regelbewertung: von uns aus Fakten berechnet, die das Modell angibt – Rang der besten Quelle (amtlich vor Wissenschaft vor Medien), ob es die Quelle vollständig gelesen hat, ob die Daten zum Zeitpunkt der Rede passen, ob Werte abgeleitet statt abgelesen wurden.' }),
+        h('li', { text: 'Regelbewertung: von uns aus Fakten berechnet, die das Modell angibt – Rang der besten Quelle (amtlich vor Wissenschaft vor Medien), ob es die Quelle vollständig gelesen hat, ob die Daten zum Bezugszeitraum passen, ob Werte abgeleitet statt abgelesen wurden.' }),
         h('li', { text: 'Belegprüfung: Wir rufen jede Quelle selbst ab und suchen den genannten Wert und das wörtliche Belegzitat im Text. Fehlt der Beleg, ist die Konfidenz höchstens 50 %.' }),
         h('li', { text: 'Angezeigt wird die geprüfte Konfidenz: der kleinere Wert aus Modell und Regelbewertung, gedeckelt ohne Beleg. So steigt sie nur, wenn die Recherche wirklich besser belegt ist.' }))),
-    iterationTable(A),
-    parties.map((p) => {
+    parties.length ? parties.map((p) => {
       const shown = p.claims.filter((c) => c.shown), rest = p.claims.filter((c) => !c.shown);
       return h('div', { class: 'alpha-party' },
         h('h3', {}, h('i', { class: 'dot', style: { background: color(p.party) } }), short(p.party),
-          h('small', { text: ` ${p.checked} geprüft · ${p.shown} gezeigt` + (p.unconfirmed ? ` (${p.unconfirmed} unbestätigt)` : '') })),
+          h('small', { text: ` ${fmt(p.checked)} geprüft · ${fmt(p.shown)} gezeigt` + (p.unconfirmed ? ` (${fmt(p.unconfirmed)} unbestätigt)` : '') })),
         shown.length ? h('div', { class: 'claims' }, shown.slice(0, SHOWN).map((c) => alphaCard(c, false))) : h('p', { class: 'note', text: 'Keine Aussage über der Schwelle.' }),
         (shown.length > SHOWN || rest.length) ? h('details', { class: 'more-claims' },
-          h('summary', { text: `Weitere ${shown.length - Math.min(SHOWN, shown.length) + rest.length} Aussagen (davon ${rest.length} unter der Schwelle oder nicht prüfbar)` }),
-          h('div', { class: 'claims' }, [...shown.slice(SHOWN), ...rest].map((c) => alphaCard(c, !c.shown)))) : null);
-    }));
+          h('summary', { text: `Weitere ${fmt(shown.length - Math.min(SHOWN, shown.length) + rest.length)} Aussagen (davon ${fmt(rest.length)} unter der Schwelle oder nicht prüfbar)` }),
+          h('div', { class: 'claims' }, [...shown.slice(SHOWN), ...rest].map((c) => alphaCard(c, !c.shown)))) : null,
+        p.omitted ? h('p', { class: 'note', text: `${fmt(p.omitted)} ältere geprüfte Aussagen sind hier nicht aufgeführt (sie zählen in den Tabellen mit).` }) : null);
+    }) : h('p', { class: 'note', text: 'Noch keine Aussage geprüft.' }));
+}
+
+/* ---------- verdict distribution ---------- */
+function verdictSection(A) {
+  const rows = A.verdicts || [];
+  if (!rows.length) return null;
+  const P = A.progress;
+  const GROUP = { sample: 'Stichprobe', new: 'Neueste Reden' };
+  const line = (r) => [`${GROUP[r.group]}, ${r.wp}. WP, ${r.bloc}`, fmt(r.n),
+    ...VERDICTS.map((v) => { const k = (r.counts || {})[v] || 0; return `${fmt(k)} (${pct(k / r.n)})`; }),
+    `${fmt(r.mean_audited, 0)} %`];
+  const order = (a, b) => (a.group === b.group ? 0 : a.group === 'sample' ? -1 : 1) || b.wp - a.wp || (a.bloc === 'Regierung' ? -1 : 1);
+  return h('section', {},
+    h('h2', { text: 'KI-Urteile nach Regierung und Opposition' }),
+    h('p', { class: 'sub', text: 'Verteilung der KI-Urteile aller geprüften Aussagen, getrennt nach Herkunft (Zufallsstichprobe oder neueste Reden), Wahlperiode und Block am Tag der Rede. Das sind Vorschläge eines Sprachmodells, keine Urteile – und kein Maß für die Ehrlichkeit einer Fraktion.' }),
+    table('KI-Urteile je Gruppe', [{ label: 'Gruppe' }, { label: 'Aussagen', right: true }, ...VERDICTS.map((v) => ({ label: v, right: true })), { label: 'mittlere geprüfte Konfidenz', right: true }],
+      rows.slice().sort(order).map(line)),
+    h('p', { class: 'note', text: `Stichprobe: ${fmt(P.sample_checked)} von ${fmt(P.sample_target)} geplanten Aussagen geprüft (${fmt(P.per_stratum)} je Fraktion und Wahlperiode, ${fmt(P.strata)} Gruppen). Solange einzelne Gruppen nur wenige Aussagen haben, sind Unterschiede Zufall. Nur die Stichprobe ist für Vergleiche gedacht; die neuesten Reden sind nicht zufällig ausgewählt.` }));
+}
+
+/* ---------- progress and cost ---------- */
+function progressSection(A) {
+  const P = A.progress, C = A.costs;
+  const st = Object.fromEntries((C.stages || []).map((x) => [x.stage, x]));
+  const steps = [
+    ['Aussagen herausziehen', `${fmt(P.extracted)} von ${fmt(P.eligible)} Reden (${pct(P.extracted / P.eligible, 1)}) · ${fmt(P.claims)} prüfbare Aussagen`, `${modelName(A.extract_model)} markiert in jeder Rede die Sätze mit überprüfbaren Tatsachenbehauptungen und formuliert sie als eigenständige Aussage.`],
+    ['Treue-Prüfung', `${fmt(P.faith_claims)} Aussagen geprüft · ${fmt(P.faith_ok)} treu wiedergegeben`, `Ein zweiter Durchlauf (${modelName(A.faith_model)}) prüft, ob die Aussage wirklich vom Redner behauptet wurde (keine Frage, kein fremdes Zitat) und ohne hinzugedichtete Details wiedergegeben ist. Nur solche Aussagen werden geprüft.`],
+    ['Faktenprüfung', `${fmt(P.checked)} Aussagen · davon ${fmt(P.sample_checked)} aus der Stichprobe`, `${modelName(A.model)} recherchiert mit Websuche und gibt Urteil, Quellen und Belegzitate an; wir rufen die Quellen selbst ab und begrenzen die Konfidenz, wenn der Beleg fehlt.`],
+    ['Menschliche Prüfung', `${fmt(P.human)} ${P.human === 1 ? 'Aussage' : 'Aussagen'}`, 'In einer internen Ansicht: bestätigen, korrigieren (mit Quelle), als nicht prüfbar oder als falsch herausgezogen markieren. Das Ergebnis erscheint an der Aussage als „Von Menschen geprüft“.'],
+  ];
+  const stageRow = (k) => {
+    const x = st[k];
+    if (!x) return null;
+    return [STAGE_DE[k], fmt(x.done) + (x.reused ? ` (${fmt(x.reused)} wiederverwendet)` : ''), x.median_seconds == null ? '–' : `${fmt(x.median_seconds, 0)} s`,
+      usdJob(x.median_cost), usd(x.cost), fmt(x.pending), !x.pending || x.remaining_cost == null ? '–' : `≈ ${usd(x.remaining_cost)}`];
+  };
+  const STOP = { budget: 'Budget erreicht', window_end: 'Fensterende', done: 'nichts mehr offen', shutdown: 'gestoppt', limit: 'Abo-Limit', weekly_cap: 'Wochenbudget', user_active: 'pausiert', error: 'Fehler' };
+  return h('section', {},
+    h('h2', { text: 'Wie geprüft wird – und wie weit es ist' }),
+    h('p', { class: 'sub', text: `Die Auswertung läuft nachts automatisch über die Reden der ${P.wps[0]}. bis ${P.wps[P.wps.length - 1]}. Wahlperiode: neue Reden zuerst, dann die Stichprobe, dann rückwärts der Rest. Diese Seite wird nach jedem Lauf neu erzeugt.` }),
+    h('ol', { class: 'steps' }, steps.map(([t, n, d]) => h('li', {}, h('b', { text: t }), h('span', { class: 'num', text: ` · ${n}` }), h('br'), h('span', { class: 'note', text: d })))),
+    h('h3', { text: 'Aufwand und Kosten (gemessen)' }),
+    table('Arbeitsschritte der Nachtläufe',
+      [{ label: 'Schritt' }, { label: 'erledigt', right: true }, { label: 'Dauer (Median)', right: true }, { label: 'Kosten je Job (Median)*', right: true }, { label: 'Summe*', right: true }, { label: 'offen', right: true }, { label: 'Rest geschätzt*', right: true }],
+      ['extract', 'faith', 'check'].map(stageRow).filter(Boolean)),
+    st.check && st.check.median_cost != null && P.sample_target > P.sample_checked ? h('p', { class: 'note', text: `Noch nicht als Job angelegt: ${fmt(P.sample_target - P.sample_checked)} Faktenprüfungen der Stichprobe (sie entstehen nach der Treue-Prüfung), ≈ ${usd((P.sample_target - P.sample_checked) * st.check.median_cost)}* bei den bisherigen Median-Kosten.` }) : null,
+    h('p', { class: 'note', text: `${fmt(C.runs)} Läufe seit ${C.since ? fmtDate(C.since.slice(0, 10)) : '–'}, zusammen ${dur(C.hours)} Laufzeit und ${usd(C.total_cost)}*. Ein Job ist eine Rede (Herausziehen, Treue-Prüfung) bzw. eine Aussage (Faktenprüfung); ${fmt(C.batch)} Reden teilen sich einen Aufruf. Budget je Nacht ${usd(C.night_budget)}*, je Woche ${usd(C.weekly_cap)}*.` }),
+    C.last_runs && C.last_runs.length ? table('Letzte Läufe',
+      [{ label: 'Beginn' }, { label: 'Dauer', right: true }, { label: 'Reden', right: true }, { label: 'Treue', right: true }, { label: 'Prüfungen', right: true }, { label: 'Kosten*', right: true }, { label: 'Ende' }],
+      C.last_runs.map((r) => [fmtStamp(r.started_at) + (r.manual ? ' (manuell)' : ''), dur((new Date(r.ended_at) - new Date(r.started_at)) / 3600e3),
+        fmt(r.extract), fmt(r.faith), fmt(r.check), usd(r.cost), STOP[r.stop_reason] || r.stop_reason || '–'])) : null,
+    h('p', { class: 'note', text: '* Die Modelle laufen über ein Claude-Abo (claude -p): keine Kosten pro Aufruf; angegeben ist der Gegenwert zu API-Listenpreisen. Grenze sind die Nutzungslimits des Abos. „Rest geschätzt“ = offene Jobs × Median-Kosten.' }));
+}
+
+/* ---------- density ---------- */
+function densitySection(A, st) {
+  const D = A.density || [];
+  const nWp = (w) => D.filter((d) => d.wp === w).reduce((n, d) => n + d.speeches, 0);
+  const allWps = [...new Set(D.map((d) => d.wp))].sort((a, b) => b - a);
+  const wps = allWps.filter((w) => nWp(w) >= MIN_WP_SPEECHES), few = allWps.filter((w) => nWp(w) < MIN_WP_SPEECHES);
+  const fewNote = few.length ? h('p', { class: 'note', text: `Noch zu wenige ausgewertete Reden für eine Darstellung: ${few.map((w) => `${w}. WP ${fmt(nWp(w))}`).join(', ')} (ab ${MIN_WP_SPEECHES} Reden).` }) : null;
+  if (!wps.length) return { node: [h('h2', { text: 'Faktendichte nach Fraktion' }), fewNote || h('p', { class: 'note', text: 'Noch keine Rede ausgewertet.' })], draw: () => {} };
+  if (!wps.includes(st.wp)) st.wp = wps[0];
+  const partyBox = h('div', { class: 'chart' }), blocBox = h('div', { class: 'chart' });
+  const noteP = h('p', { class: 'note' }), noteB = h('p', { class: 'note' });
+  const tipFor = (label, d, c) => () => [tipHead(label), tipRow(c, fmt(d.est, 1), 'Aussagen je 1.000 Wörter'),
+    tipNote(`95-%-Intervall ${fmt(d.lo, 1)}–${fmt(d.hi, 1)}`), tipNote(`${fmt(d.claims)} Aussagen in ${fmt(d.speeches)} Reden (${fmt(d.words)} Wörter)`),
+    d.eligible ? tipNote(`${pct(d.speeches / d.eligible)} der ${fmt(d.eligible)} Reden dieser Wahlperiode ausgewertet`) : null,
+    tipNote(`Reden vom ${fmtDate(d.from)} bis ${fmtDate(d.to)}`), d.small ? tipNote('Weniger als 30 Reden: unsicher') : null].filter(Boolean);
+  const draw = () => {
+    const ps = D.filter((d) => d.wp === st.wp), bs = (A.blocs || []).filter((b) => b.wp === st.wp);
+    const all = [...ps, ...bs];
+    const dom = [Math.min(...all.map((d) => d.lo)), Math.max(...all.map((d) => d.hi))];
+    const sorted = sortParties(ps.map((d) => d.party)).map((p) => ps.find((d) => d.party === p));
+    dotPlot(partyBox, { rows: sorted.map((d) => ({ party: d.party, label: short(d.party), est: d.est, lo: d.lo, hi: d.hi, small: d.small,
+      aria: `${short(d.party)}: ${fmt(d.est, 1)} Aussagen je 1.000 Wörter (${fmt(d.speeches)} Reden)`, tip: tipFor(d.party, d, color(d.party)) })),
+    domain: dom, dec: 1, aria: `Prüfbare Aussagen je 1.000 Wörter nach Fraktion, ${st.wp}. Wahlperiode` });
+    const done = ps.reduce((n, d) => n + d.speeches, 0), elig = ps.reduce((n, d) => n + d.eligible, 0);
+    const from = ps.map((d) => d.from).sort()[0], to = ps.map((d) => d.to).sort().pop();
+    put(noteP, `${st.wp}. Wahlperiode: ${fmt(done)} von ${fmt(elig)} Reden ausgewertet (${pct(done / elig, 1)}), gehalten vom ${fmtDate(from)} bis ${fmtDate(to)}. ` +
+      (done < elig ? 'Die Auswertung läuft von den neuesten Reden rückwärts; bis die Wahlperiode vollständig ist, gelten die Werte nur für diesen Zeitraum. ' : '') +
+      'Linie = 95-%-Konfidenzintervall über Reden; hohle Punkte: weniger als 30 Reden.');
+    if (bs.length) {
+      dotPlot(blocBox, { rows: bs.slice().sort((a) => (a.bloc === 'Regierung' ? -1 : 1)).map((b) => ({ party: b.bloc, label: b.bloc, est: b.est, lo: b.lo, hi: b.hi, small: b.small,
+        aria: `${b.bloc}: ${fmt(b.est, 1)} Aussagen je 1.000 Wörter (${fmt(b.speeches)} Reden)`, tip: tipFor(b.bloc, b, color(b.bloc)) })),
+      domain: dom, dec: 1, aria: `Faktendichte Regierung gegen Opposition, ${st.wp}. Wahlperiode` });
+      put(noteB, bs.map((b) => `${b.bloc}: ${fmt(b.speeches)} Reden (${b.parties.map(short).join(', ')})`).join(' · '));
+    } else { put(blocBox); put(noteB); }
+  };
+  const node = [
+    h('h2', { text: 'Faktendichte nach Fraktion' }),
+    h('p', { class: 'sub', text: 'Prüfbare Tatsachenbehauptungen je 1.000 Wörter (Zahlen, Ereignisse, Rechtslage, Zitate – keine Meinungen, Forderungen oder Prognosen), über alle bisher ausgewerteten Reden. Die Faktendichte sagt nichts darüber, ob die Behauptungen stimmen.' }),
+    wps.length > 1 ? h('div', { class: 'controls' }, chips('Wahlperiode', wps.map((w) => [w, `${w}. WP`]), st.wp, (x) => { st.wp = Number(x); draw(); })) : null,
+    partyBox, noteP, fewNote,
+    h('h3', { text: 'Regierung gegen Opposition (gepoolt)' }),
+    h('p', { class: 'sub', text: 'Alle Reden der Regierungsfraktionen zusammen gegen alle Reden der Opposition – nach der Koalition am Tag der Rede. Gepoolt heißt: Aussagen und Wörter werden über den ganzen Block summiert, große Fraktionen zählen entsprechend ihrem Redeanteil.' }),
+    blocBox, noteB];
+  return { node, draw };
 }
 
 export async function pageFactcheck(v, load) {
-  let P, A;
-  try { P = await load('factcheck_pilot.json'); } catch { P = null; }
-  try { A = await load('factcheck_alpha.json'); } catch { A = null; }
-  const banner = A
-    ? h('div', { class: 'preview-banner', role: 'note' }, h('b', { text: 'Alpha. ' }),
-      `Die Urteile unten hat ein Sprachmodell mit Websuche vorgeschlagen und eine automatische Belegprüfung begrenzt. ${humanTotal(A) ? `${fmt(humanTotal(A))} Aussagen hat bereits ein Mensch geprüft („Von Menschen geprüft“); alle anderen sind` : 'Von Menschen bestätigt ist noch keines; alle sind'} als „Unbestätigt – KI-Vorschlag“ gekennzeichnet. Maßgeblich sind immer die verlinkten Quellen und das Plenarprotokoll.`)
-    : h('div', { class: 'preview-banner', role: 'note' },
-      h('b', { text: 'Vorschau mit Pilotdaten. ' }),
-      'Noch sind nur wenige Reden ausgewertet und keine Aussage von Menschen geprüft: Alle Behauptungen aus echten Reden sind ungeprüft; Urteile erscheinen bisher nur in fiktiven Beispielen.');
-  const aiNote = (model) => h('div', { class: 'ai-note', role: 'note' },
-    h('b', { text: 'KI-Hinweis: ' }),
-    `Welche Aussagen einer Rede als prüfbare Tatsachenbehauptungen gelten, entscheidet ein Sprachmodell (${model}) automatisch. Es übersieht Behauptungen, hält manche Wertungen für Tatsachen und kann Aussagen beim Zusammenfassen verkürzen – maßgeblich ist immer das wörtliche Zitat im Plenarprotokoll. Die Urteile „Bestätigt“, „Ungenau“ und „Widerlegt“ sind in dieser Alpha-Phase Vorschläge eines Sprachmodells mit Websuche und, soweit nicht ausdrücklich als „Von Menschen geprüft“ gekennzeichnet, noch nicht von Menschen bestätigt; Sprachmodelle irren sich, auch bei hoher Konfidenz.`);
-  const intro = [banner,
-    h('h1', { text: 'Faktencheck' }),
-    h('p', { class: 'lede', text: 'Wie viele überprüfbare Tatsachenbehauptungen enthalten die Reden der Fraktionen – und welche davon halten einer Prüfung stand? Hier gibt es keine „Ehrlichkeits-Rangliste“: Gezeigt werden die Faktendichte und einzelne, von Menschen geprüfte Aussagen mit Quellen.' })];
-  if (!P) { put(v, ...intro, h('p', { class: 'note', text: 'Noch keine Pilotdaten (btvocab claims pilot).' })); return null; }
-
-  const M = P.measured, sp = P.speeches;
-  const all = sp.flatMap((s) => s.claims.map((c, k) => ({ c, s, k })));
-  const modern = sp.filter((s) => s.wp >= 20);
-  const byParty = new Map();
-  for (const s of modern) { const e = byParty.get(s.party) || { claims: 0, words: 0, n: 0 }; e.claims += s.claims.length; e.words += s.words; e.n += 1; byParty.set(s.party, e); }
-  const parties = sortParties([...byParty.keys()]);
-  const densBox = h('div', { class: 'chart' });
-  const BLOC_DE = { Regierung: 'Regierung', Opposition: 'Opposition' };
-  const blocs = (P.density_by_bloc || []).slice().sort((a, b) => (a.bloc === 'Regierung' ? -1 : 1));
-  const blocParties = (b) => sortParties([...new Set(sp.filter((s) => s.bloc === b).map((s) => short(s.party)))].map((x) => x)).join(', ');
-  const blocBox = h('div', { class: 'chart' });
-  const typeCounts = {};
-  for (const { c } of all) typeCounts[c.t] = (typeCounts[c.t] || 0) + 1;
+  let A;
+  try { A = await load('factcheck.json'); } catch { A = null; }
+  const intro = [h('h1', { text: 'Faktencheck' }),
+    h('p', { class: 'lede', text: 'Wie viele überprüfbare Tatsachenbehauptungen enthalten die Reden der Fraktionen – und welche davon halten einer Prüfung stand? Hier gibt es keine „Ehrlichkeits-Rangliste“: Gezeigt werden die Faktendichte und einzelne geprüfte Aussagen mit Quellen.' })];
+  if (!A) { put(v, ...intro, h('p', { class: 'note', text: 'Noch keine Daten (btvocab night page).' })); return null; }
+  const P = A.progress;
+  const nh = P.human;
+  const banner = h('div', { class: 'preview-banner', role: 'note' }, h('b', { text: 'Alpha. ' }),
+    `Die Urteile unten hat ein Sprachmodell mit Websuche vorgeschlagen und eine automatische Belegprüfung begrenzt. ${nh ? `${nh === 1 ? 'Eine Aussage' : `${fmt(nh)} Aussagen`} hat bereits ein Mensch geprüft („Von Menschen geprüft“); alle anderen sind` : 'Von Menschen bestätigt ist noch keines; alle sind'} als „Unbestätigt – KI-Vorschlag“ gekennzeichnet. Maßgeblich sind immer die verlinkten Quellen und das Plenarprotokoll.`);
+  const aiNote = h('div', { class: 'ai-note', role: 'note' }, h('b', { text: 'KI-Hinweis: ' }),
+    `Welche Aussagen einer Rede als prüfbare Tatsachenbehauptungen gelten, entscheidet ein Sprachmodell (${modelName(A.extract_model)}) automatisch. Es übersieht Behauptungen, hält manche Wertungen für Tatsachen und kann Aussagen beim Zusammenfassen verkürzen – maßgeblich ist immer das wörtliche Zitat im Plenarprotokoll. Die Urteile „Bestätigt“, „Ungenau“ und „Widerlegt“ sind Vorschläge eines Sprachmodells (${modelName(A.model)}) mit Websuche und, soweit nicht ausdrücklich als „Von Menschen geprüft“ gekennzeichnet, nicht von Menschen bestätigt; Sprachmodelle irren sich, auch bei hoher Konfidenz.`);
   const typeBox = h('div', { class: 'chart' });
+  const types = Object.entries(A.types || {}).sort((a, b) => b[1] - a[1]);
+  const nTypes = types.reduce((n, [, k]) => n + k, 0);
+  const st = { wp: null };
+  const dens = densitySection(A, st);
+  const tile = (lab, val, sub) => h('div', { class: 'tile' }, h('div', { class: 'lab', text: lab }), h('div', { class: 'val', text: val }), sub ? h('div', { class: 'lab', text: sub }) : null);
 
-  // Overview of the AI check (Tier C test): verdict × confidence, also pooled by bloc.
-  function sugSummary() {
-    const withS = all.filter(({ c }) => c.suggest);
-    if (!withS.length) return null;
-    const order = ['bestätigt', 'ungenau', 'widerlegt', 'nicht prüfbar'];
-    const row = (label, items) => {
-      const n = items.length;
-      return [label, fmt(n), ...order.map((v) => { const k = items.filter(({ c }) => c.suggest.verdict === v).length; return n ? `${k} (${pct(k / n)})` : '–'; }),
-        n ? `${fmt(items.reduce((a, { c }) => a + (c.suggest.confidence || 0), 0) / n, 0)} %` : '–'];
-    };
-    const hi = withS.filter(({ c }) => (c.suggest.confidence || 0) >= 70);
-    return h('section', {},
-      h('h2', { text: 'KI-Prüfung der Pilotbehauptungen (Test)' }),
-      h('p', { class: 'sub', text: `Ein Sprachmodell (${withS[0].c.suggest.model}) mit Websuche hat ${fmt(withS.length)} Behauptungen recherchiert: Quellen nach Ansehen (amtlich vor Wissenschaft vor Medien), Maßstab ist der Datenstand am Tag der Rede, am Ende eine selbstkritische Konfidenz in Prozent. Das sind Vorschläge für die menschliche Prüfung, keine Urteile.` }),
-      table('KI-Vorschläge nach Urteil', [{ label: 'Gruppe' }, { label: 'Behauptungen', right: true }, ...order.map((v) => ({ label: v, right: true })), { label: 'mittlere Konfidenz', right: true }],
-        [row('Alle', withS), row('davon Konfidenz ≥ 70 %', hi),
-          row('Reden der Regierungsfraktionen', withS.filter(({ s }) => s.bloc === 'Regierung')), row('Reden der Opposition', withS.filter(({ s }) => s.bloc === 'Opposition'))]),
-      h('p', { class: 'note', text: 'Nur 14 Reden: Die Aufteilung nach Regierung und Opposition zeigt das Format der fertigen Auswertung, ist aber nicht aussagekräftig. Für belastbare Anteile braucht es eine Zufallsstichprobe mit gleich vielen Behauptungen je Block und menschlich bestätigte Urteile.' }));
-  }
-  const SHOW = 12;
-  const st = { party: 'all', more: false };
-  const list = h('div');
-  const drawList = () => {
-    const sel = all.filter(({ s }) => st.party === 'all' || s.party === st.party);
-    const shown = st.more ? sel : sel.slice(0, SHOW);
-    put(list, h('div', { class: 'claims' }, shown.map(({ c, s }) => claimCard(c, s, 'none'))),
-      sel.length > shown.length ? h('p', { class: 'after-chart' }, h('button', { type: 'button', class: 'btn', text: `Alle ${sel.length} Behauptungen anzeigen`, onclick: () => { st.more = true; drawList(); } })) : null);
-  };
-  // Claims with an AI suggestion first, most confident first (fast human confirmation), then the rest.
-
-  // One row per measured backend / setting (primary first). WP 18–21 and monthly columns.
-  const runLabel = (r) => {
-    if (r.model.startsWith('claude-cli/')) return `${r.model.slice(11)} über claude -p (Abo), ${r.reasoning.replace('batch', '')} Rede(n) je Aufruf`;
-    return `${r.model}, ${r.reasoning === 'none' ? 'ohne Denkschritte' : `Denkschritte „${r.reasoning}“`}`;
-  };
-  const runRows = [P, ...(P.alternatives || [])].map((r) => {
-    const wp = r.estimates[0], mo = r.estimates[r.estimates.length - 1], cli = r.model.startsWith('claude-cli/');
-    return [runLabel(r), fmt(r.measured.claims_per_1000_words, 1), pct(r.measured.verbatim_share), usd(r.measured.cost_usd) + (cli ? '*' : ''),
-      usd(wp.cost_usd) + (cli ? '*' : ''), dur(wp.hours), usd(mo.cost_usd) + (cli ? '*' : '')];
-  });
-  put(v, ...intro, aiNote(P.model),
+  put(v, banner, ...intro, aiNote,
+    h('p', { class: 'note', text: `Stand: ${fmtStamp(A.generated)} · wird nach jedem Nachtlauf aktualisiert` }),
     h('div', { class: 'tiles' },
-      h('div', { class: 'tile' }, h('div', { class: 'lab', text: 'Pilotreden' }), h('div', { class: 'val', text: fmt(M.speeches) })),
-      h('div', { class: 'tile' }, h('div', { class: 'lab', text: 'Prüfbare Behauptungen' }), h('div', { class: 'val', text: fmt(M.claims) })),
-      h('div', { class: 'tile' }, h('div', { class: 'lab', text: 'je 1.000 Wörter' }), h('div', { class: 'val', text: fmt(M.claims_per_1000_words, 1) })),
-      h('div', { class: 'tile' }, h('div', { class: 'lab', text: 'davon Zahlen/Statistik' }), h('div', { class: 'val', text: pct(M.statistical_share) })),
-      h('div', { class: 'tile' }, h('div', { class: 'lab', text: 'Zitate wortgleich' }), h('div', { class: 'val', text: pct(M.verbatim_share) }))),
+      tile('Reden ausgewertet', fmt(P.extracted), `von ${fmt(P.eligible)} (${P.wps[0]}.–${P.wps[P.wps.length - 1]}. WP)`),
+      tile('Prüfbare Aussagen', fmt(P.claims)),
+      tile('je 1.000 Wörter', fmt(P.claims / P.words * 1000, 1)),
+      tile('davon Statistik', pct(P.stat / Math.max(1, P.claims))),
+      tile('KI-geprüft', fmt(P.checked), `${fmt(P.sample_checked)} aus der Stichprobe`),
+      tile('Von Menschen geprüft', fmt(P.human))),
 
-    h('h2', { text: 'Faktendichte nach Fraktion' }),
-    h('p', { class: 'sub', text: 'Prüfbare Tatsachenbehauptungen je 1.000 Wörter (Zahlen, Ereignisse, Rechtslage, Zitate – keine Meinungen, Forderungen oder Prognosen). Die Faktendichte sagt nichts darüber, ob die Behauptungen stimmen; sie ist auch ohne Prüfung veröffentlichbar.' }),
-    densBox,
-    h('p', { class: 'note', text: `Pilot: nur ${fmt(modern.length)} Reden aus der 20. und 21. Wahlperiode (zwei je Fraktion) – Unterschiede sind hier Zufall. Die fertige Seite zeigt alle Reden je Wahlperiode mit 95-%-Konfidenzintervallen, wie bei den anderen Kennzahlen.` }),
-    h('h2', { text: 'Regierung gegen Opposition (gepoolt)' }),
-    h('p', { class: 'sub', text: 'Alle Reden der Regierungsfraktionen zusammen gegen alle Reden der Opposition – jeweils nach der Koalition am Tag der Rede. Gepoolt heißt: Behauptungen und Wörter werden über den ganzen Block summiert, große Fraktionen zählen also entsprechend ihrem Redeanteil. Fraktionslose sind nicht enthalten.' }),
-    blocBox,
-    h('p', { class: 'note', text: `Pilot: ${blocs.map((b) => `${BLOC_DE[b.bloc]} ${fmt(b.speeches)} Reden (${blocParties(b.bloc)})`).join(' · ')}. Die fertige Seite zeigt den Vergleich je Wahlperiode mit 95-%-Konfidenzintervall (Bootstrap über Redende) und weist Reden von Regierungsmitgliedern getrennt aus – Ministerinnen und Minister tragen Zahlen anders vor als Abgeordnete.` }),
-    h('h3', { text: 'Art der Behauptungen (alle Pilotreden)' }),
+    dens.node,
+    h('h3', { text: 'Art der Aussagen' }),
     typeBox,
 
-    A ? alphaSection(A) : [
-    h('h2', { text: 'So sehen geprüfte Aussagen aus' }),
-    h('p', { class: 'sub', text: 'Fiktive Beispiele mit echten, nachprüfbaren Zahlen. Ein Urteil gibt es nur mit zitierbarer Quelle und nach Prüfung durch zwei Menschen.' }),
-    h('div', { class: 'claims' }, EXAMPLES.map(exampleCard)),
-    ],
+    claimsSection(A),
+    verdictSection(A),
+
     h('details', { class: 'box explainer' }, h('summary', {}, h('b', { text: 'Was bedeuten die Urteile?' })),
       h('dl', {},
-        h('dt', {}, badge('ok')), h('dd', { text: 'Die Aussage stimmt im Rahmen der festgelegten Toleranz (Rundung, Stand der Daten zum Zeitpunkt der Rede).' }),
-        h('dt', {}, badge('vague')), h('dd', { text: 'Im Kern richtig, aber mit falschem Bezugsjahr, veraltetem Stand, falscher Bezugsgröße oder deutlich gerundet.' }),
-        h('dt', {}, badge('wrong')), h('dd', { text: 'Die Quelle zeigt eindeutig etwas anderes. Vor Veröffentlichung: zweite Prüfung und Gelegenheit zur Stellungnahme.' }),
-        h('dt', {}, badge('review')), h('dd', { text: 'Eine Prüfung läuft (z. B. Zuordnung zu einem veröffentlichten Faktencheck). Noch kein Urteil.' }),
-        h('dt', {}, badge('none')), h('dd', { text: 'Automatisch als prüfbar erkannt, aber von niemandem geprüft – der Normalfall. Kein Hinweis darauf, dass etwas falsch ist.' }))),
+        h('dt', {}, badge('ok')), h('dd', { text: 'Die Aussage stimmt für ihren Bezugszeitraum im Rahmen üblicher Rundung – gemessen an den besten heute verfügbaren Daten.' }),
+        h('dt', {}, badge('vague')), h('dd', { text: 'Im Kern richtig, aber mit falschem Bezugsjahr, falscher Bezugsgröße, veraltetem Stand oder deutlich gerundet.' }),
+        h('dt', {}, badge('wrong')), h('dd', { text: 'Die Quellen zeigen eindeutig etwas anderes.' }),
+        h('dt', {}, badge('na')), h('dd', { text: 'Keine belastbare Quelle gefunden, oder die Aussage ist zu unbestimmt für ein Urteil. Kein Hinweis darauf, dass etwas falsch ist.' })),
+      h('p', { class: 'note', text: '„Damals belegbar“ sagt zusätzlich, ob die Aussage schon mit den Daten belegbar war, die am Tag der Rede veröffentlicht waren.' })),
 
-    sugSummary(),
-    h('h2', { text: 'Behauptungen aus den Pilotreden' }),
-    h('p', { class: 'sub', text: `Von einem Sprachmodell (${P.model}) aus ${fmt(M.speeches)} echten Reden herausgezogen. Alle ungeprüft – das Modell entscheidet nur, was prüfbar ist, nicht was stimmt.` }),
-    h('div', { class: 'controls' }, chips('Fraktion', [['all', 'Alle'], ...sortParties([...new Set(sp.map((s) => s.party))]).map((p) => [p, short(p), color(p)])], st.party, (x) => { st.party = x; st.more = false; drawList(); })),
-    list,
+    progressSection(A),
 
-    h('h2', { text: 'Wie geprüft wird' }),
-    h('p', { class: 'sub', text: 'Die KI-Vorschläge werden in einer internen Ansicht von Menschen durchgesehen: bestätigen, korrigieren (mit Quelle), als nicht prüfbar oder als falsch herausgezogen markieren. Das Ergebnis erscheint oben bei der jeweiligen Aussage als „Von Menschen geprüft“; alles andere bleibt als „Unbestätigt – KI-Vorschlag“ gekennzeichnet.' }),
-
-    h('h2', { text: 'Aufwand und Kosten (gemessen)' }),
-    h('p', { class: 'sub', text: `Jede Variante hat dieselben ${fmt(M.speeches)} Pilotreden (${fmt(M.words)} Wörter) bearbeitet; Tokens und Kosten sind gemessen und auf alle Reden hochgerechnet. Laufzeit bei ${fmt(P.concurrency)} parallelen Anfragen.` }),
-    table('Behauptungen herausziehen – gemessen an denselben Pilotreden, hochgerechnet',
-      [{ label: 'Modell / Einstellung' }, { label: 'je 1.000 Wörter', right: true }, { label: 'Zitate wortgleich', right: true }, { label: 'Pilot', right: true }, { label: 'WP 18–21', right: true }, { label: 'Laufzeit WP 18–21', right: true }, { label: 'pro Monat', right: true }],
-      runRows),
-    h('p', { class: 'note', text: '* claude -p läuft über das Claude-Abo: keine Kosten pro Aufruf, angegeben ist der Gegenwert zu API-Listenpreisen. Grenze sind die Nutzungslimits des Abos. Unterschiedliche Werte „je 1.000 Wörter“ zeigen vor allem, wie fein ein Modell Behauptungen zerlegt.' }),
-    h('p', { class: 'note', text: 'Die eigentlichen Kosten des Faktenchecks sind die Prüfstunden: bei rund 2 Minuten je Zahlenbehauptung sind nur Stichproben und ausgewählte Aussagen realistisch. Details: docs/factcheck-plan.md im Quellcode.' }),
+    h('details', { class: 'box explainer' }, h('summary', {}, h('b', { text: 'Methodik: wie die Prüfung entwickelt wurde' })),
+      iterationTable(A)),
 
     h('section', { class: 'box' },
       h('h2', { text: 'Grenzen und Persönlichkeitsrechte' }),
       h('ul', {},
-        h('li', { text: 'Keine Partei- oder Personenrangliste nach „Ehrlichkeit“. Geprüft wird immer nur ein kleiner, nicht zufälliger Teil der Aussagen; ein Vergleich der Anteile „widerlegt“ wäre irreführend.' }),
-        h('li', { text: 'Die Auswahl prüfbarer Aussagen trifft ein Sprachmodell. Es übersieht Behauptungen und hält manche Wertungen für Tatsachen; die Faktendichte ist ein Näherungswert mit gemessener Fehlerquote.' }),
-        h('li', { text: 'Professionelle Faktenchecks (Ebene A) wählen selbst aus, was sie prüfen – ihre Häufigkeit spiegelt auch die Schwerpunkte der Redaktionen.' }),
-        h('li', { text: 'Urteile über namentlich genannte Abgeordnete erscheinen nur mit zitierbarer Quelle, nach Prüfung durch zwei Menschen und mit Gelegenheit zur Stellungnahme. Korrekturwünsche werden innerhalb einer Woche bearbeitet und dokumentiert.' }),
-        h('li', { text: 'Maßstab ist der Datenstand zum Zeitpunkt der Rede. Spätere Revisionen amtlicher Zahlen machen eine damals korrekte Aussage nicht falsch.' }),
-        h('li', { text: 'Ein Sprachmodell vergibt keine Urteile. Es schlägt nur vor, welche Aussagen prüfbar sind und welche Datenreihe passt.' }))));
+        h('li', { text: 'Keine Partei- oder Personenrangliste nach „Ehrlichkeit“. Die Urteile sind KI-Vorschläge; Vergleiche zwischen Fraktionen taugen nur auf Basis der Zufallsstichprobe und erst, wenn genug Aussagen von Menschen bestätigt sind.' }),
+        h('li', { text: 'Die Auswahl prüfbarer Aussagen trifft ein Sprachmodell. Es übersieht Behauptungen und hält manche Wertungen für Tatsachen; die Faktendichte ist ein Näherungswert.' }),
+        h('li', { text: 'Maßstab ist der Bezugszeitraum der Aussage mit den heute besten Daten. Ob die Aussage schon am Tag der Rede belegbar war, steht als eigener Vermerk dabei.' }),
+        h('li', { text: 'Urteile über namentlich genannte Abgeordnete sind als KI-Vorschlag gekennzeichnet, solange kein Mensch sie geprüft hat. Korrekturwünsche werden bearbeitet und an der Aussage dokumentiert.' }))));
 
-  drawList();
   const draw = () => {
-    bars(densBox, {
-      items: parties.map((p) => { const e = byParty.get(p); const d = e.claims / e.words * 1000; return {
-        label: short(p), v: d, c: color(p), aria: `${short(p)}: ${fmt(d, 1)} Behauptungen je 1.000 Wörter (${e.n} Reden)`,
-        tip: () => [tipHead(p), tipRow(color(p), fmt(d, 1), 'Behauptungen je 1.000 Wörter'), tipNote(`${e.claims} Behauptungen in ${e.n} Reden (${fmt(e.words)} Wörter)`)] }; }),
-      max: Math.max(...parties.map((p) => byParty.get(p).claims / byParty.get(p).words * 1000)), c: 'var(--accent)', dec: 1,
-      aria: 'Prüfbare Behauptungen je 1.000 Wörter nach Fraktion (Pilot)',
-    });
-    if (blocs.length) bars(blocBox, {
-      items: blocs.map((b) => ({ label: BLOC_DE[b.bloc], v: b.per_1000, c: b.bloc === 'Regierung' ? 'var(--ink)' : 'var(--ink-2)',
-        aria: `${BLOC_DE[b.bloc]}: ${fmt(b.per_1000, 1)} Behauptungen je 1.000 Wörter (${b.speeches} Reden)`,
-        tip: () => [tipHead(BLOC_DE[b.bloc]), tipNote(`${fmt(b.per_1000, 1)} Behauptungen je 1.000 Wörter`), tipNote(`${b.claims} Behauptungen in ${b.speeches} Reden (${fmt(b.words)} Wörter)`)] })),
-      max: Math.max(...blocs.map((b) => b.per_1000)), c: 'var(--accent)', dec: 1, aria: 'Faktendichte Regierung gegen Opposition (gepoolt, Pilot)',
-    });
-    const types = Object.entries(typeCounts).sort((a, b) => b[1] - a[1]);
-    bars(typeBox, {
-      items: types.map(([t, n]) => ({ label: TYPE_DE[t] || t, v: n / all.length * 100, aria: `${TYPE_DE[t] || t}: ${n} Behauptungen`,
-        tip: () => [tipHead(TYPE_DE[t] || t), tipNote(`${n} von ${all.length} Behauptungen`)] })),
-      max: Math.max(...types.map(([, n]) => n / all.length * 100)), c: 'var(--accent)', dec: 0, aria: 'Art der Behauptungen in Prozent',
+    dens.draw();
+    if (types.length) bars(typeBox, {
+      items: types.map(([t, n]) => ({ label: TYPE_DE[t] || t, v: n / nTypes * 100, aria: `${TYPE_DE[t] || t}: ${fmt(n)} Aussagen`,
+        tip: () => [tipHead(TYPE_DE[t] || t), tipNote(`${fmt(n)} von ${fmt(nTypes)} Aussagen`)] })),
+      max: Math.max(...types.map(([, n]) => n / nTypes * 100)), c: 'var(--accent)', dec: 0, aria: 'Art der Aussagen in Prozent',
     });
   };
   draw();
