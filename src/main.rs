@@ -16,6 +16,7 @@ mod interactions;
 mod llm;
 mod llmjobs;
 mod metrics;
+mod nightly;
 mod oldtext;
 mod parse;
 mod report;
@@ -180,6 +181,11 @@ enum Command {
         #[arg(long, global = true, default_value = "low")]
         reasoning: String,
     },
+    /// Nightly fact-check queue: status, configuration, requeue (docs/nightly-implementation-plan.md).
+    Night {
+        #[command(subcommand)]
+        cmd: NightCmd,
+    },
     /// Fact-check pilot: extract checkable factual claims from a small fixed sample of speeches
     /// with an LLM (OpenRouter), measure tokens/cost exactly and extrapolate to the corpus.
     /// Writes <data-dir>/claims_pilot.json (see docs/factcheck-plan.md).
@@ -243,7 +249,67 @@ enum Command {
 }
 
 #[derive(Debug, Subcommand)]
+enum NightCmd {
+    /// Queue counts per stage / status / priority, last nights, failed jobs, sample progress, ETA.
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show or change the night configuration (every change is logged with reason 'manual').
+    Config {
+        #[arg(long)]
+        budget: Option<f64>,
+        #[arg(long)]
+        weekly_cap: Option<f64>,
+        #[arg(long)]
+        weekly_ceiling: Option<f64>,
+        /// Window end, HH:MM.
+        #[arg(long)]
+        until: Option<String>,
+        #[arg(long)]
+        check_share: Option<f64>,
+        /// on | off
+        #[arg(long)]
+        pause_when_active: Option<String>,
+        /// 1 | 2 | auto
+        #[arg(long)]
+        jobs: Option<String>,
+        #[arg(long)]
+        freeze: bool,
+        #[arg(long)]
+        unfreeze: bool,
+        #[arg(long)]
+        extract_model: Option<String>,
+        #[arg(long)]
+        batch: Option<i64>,
+        #[arg(long)]
+        extract_prompt: Option<i64>,
+        #[arg(long)]
+        faith_model: Option<String>,
+        #[arg(long)]
+        check_model: Option<String>,
+        #[arg(long)]
+        check_version: Option<i64>,
+        #[arg(long)]
+        sample_seed: Option<i64>,
+        #[arg(long)]
+        sample_per_stratum: Option<i64>,
+    },
+    /// Put a job (id) or all failed jobs back to pending with 0 attempts.
+    Requeue {
+        /// A job id, or `failed`.
+        target: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 enum ClaimsCmd {
+    /// Build the night queue (idempotent, no LLM calls): new speeches, manual requests, the
+    /// sample walk, the extraction backlog. `--speech ID` first records a manual request (P2).
+    Enqueue {
+        #[arg(long = "speech")]
+        speech: Vec<String>,
+    },
     /// Run the extraction on the fixed pilot sample (~14 speeches; skips speeches already done),
     /// then print estimates and write claims_pilot.json.
     Pilot {
@@ -596,6 +662,14 @@ fn main() -> Result<()> {
             analyze::compute(&mut conn)?;
             let model = model.unwrap_or_else(llm::default_model);
             let (model, reasoning) = match cmd {
+                ClaimsCmd::Enqueue { speech } => {
+                    nightly::request_speeches(&conn, &speech)?;
+                    let cfg = nightly::Config::load(&conn)?;
+                    let t = std::time::Instant::now();
+                    let st = nightly::enqueue(&conn, &cfg, &fetch::now_iso()[..10])?;
+                    eprintln!("claims enqueue: {st} ({:.1} s)", t.elapsed().as_secs_f64());
+                    return Ok(());
+                }
                 ClaimsCmd::Pilot { limit, set } => {
                     let set = claims::speech_set(&conn, &set)?;
                     let mut client = llm_client(&cli.data_dir, 1.0, &reasoning)?;
@@ -670,6 +744,63 @@ fn main() -> Result<()> {
             let out = cli.data_dir.join("claims_pilot.json");
             claims::write(&out, &v)?;
             eprintln!("\nwritten to {}", out.display());
+            Ok(())
+        }
+        Command::Night { cmd } => {
+            let conn = db::open(&db::db_path(&cli.data_dir))?;
+            nightly::ensure_tables(&conn)?;
+            match cmd {
+                NightCmd::Status { json } => {
+                    let v = nightly::status(&conn)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&v)?);
+                    } else {
+                        nightly::print_status(&v);
+                    }
+                }
+                NightCmd::Config {
+                    budget, weekly_cap, weekly_ceiling, until, check_share, pause_when_active, jobs, freeze, unfreeze,
+                    extract_model, batch, extract_prompt, faith_model, check_model, check_version, sample_seed, sample_per_stratum,
+                } => {
+                    let onoff = |v: &str| match v {
+                        "on" => Ok("1"),
+                        "off" => Ok("0"),
+                        _ => Err(anyhow::anyhow!("--pause-when-active takes on or off")),
+                    };
+                    let mut changes: Vec<(&str, String)> = Vec::new();
+                    let mut add = |f: &'static str, v: Option<String>| {
+                        if let Some(v) = v {
+                            changes.push((f, v));
+                        }
+                    };
+                    add("budget", budget.map(|v| v.to_string()));
+                    add("weekly_cap", weekly_cap.map(|v| v.to_string()));
+                    add("weekly_ceiling", weekly_ceiling.map(|v| v.to_string()));
+                    add("until_hhmm", until);
+                    add("check_share", check_share.map(|v| v.to_string()));
+                    add("pause_when_active", pause_when_active.as_deref().map(onoff).transpose()?.map(str::to_string));
+                    add("jobs", jobs);
+                    add("frozen", if freeze { Some("1".into()) } else if unfreeze { Some("0".into()) } else { None });
+                    add("extract_model", extract_model);
+                    add("batch", batch.map(|v| v.to_string()));
+                    add("prompt_version", extract_prompt.map(|v| v.to_string()));
+                    add("faith_model", faith_model);
+                    add("check_model", check_model);
+                    add("check_version", check_version.map(|v| v.to_string()));
+                    add("sample_seed", sample_seed.map(|v| v.to_string()));
+                    add("sample_per_stratum", sample_per_stratum.map(|v| v.to_string()));
+                    for (f, v) in changes {
+                        if nightly::set(&conn, f, &v, "manual")? {
+                            eprintln!("{f} = {v}");
+                        }
+                    }
+                    nightly::print_config(&nightly::Config::load(&conn)?);
+                }
+                NightCmd::Requeue { target } => {
+                    let n = nightly::requeue(&conn, &target)?;
+                    eprintln!("requeued {n} job(s)");
+                }
+            }
             Ok(())
         }
         Command::TopicEmotion { wahlperiode, model } => {

@@ -55,6 +55,7 @@ pub fn limit_hit(err: &anyhow::Error) -> Option<&LimitHit> {
 }
 
 /// `claude --version` (for the night runner's log and a CLI-change guard).
+#[allow(dead_code)] // used by the M4 runner
 pub fn version() -> Result<String> {
     let bin = std::env::var("BTVOCAB_CLAUDE_BIN").unwrap_or_else(|_| "claude".into());
     let out = Command::new(&bin).arg("--version").output().with_context(|| format!("cannot start `{bin}`"))?;

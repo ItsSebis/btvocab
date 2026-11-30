@@ -11,7 +11,7 @@ pub fn db_path(data_dir: &Path) -> PathBuf {
     data_dir.join(DB_FILE)
 }
 
-const SCHEMA: &str = r#"
+pub(crate) const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS speech (
     id            TEXT PRIMARY KEY,      -- '<source prefix>:<rede_id>', e.g. 'zen:ID2010010000', 'xml:ID2010010000'
     rede_id       TEXT NOT NULL,         -- official speech id (same across sources)

@@ -168,7 +168,7 @@ pub fn speech_set(conn: &Connection, name: &str) -> Result<Vec<PilotSpeech>> {
     }
 }
 
-fn population() -> String {
+pub(crate) fn population() -> String {
     population_where(&SummaryOptions {
         wahlperioden: vec![],
         min_tokens: 50,
@@ -587,7 +587,7 @@ pub fn check_prompt(version: i64) -> Result<(&'static str, &'static str)> {
     })
 }
 
-const CHECK_TABLE: &str = "CREATE TABLE IF NOT EXISTS claim_check (
+pub(crate) const CHECK_TABLE: &str = "CREATE TABLE IF NOT EXISTS claim_check (
     claim_key TEXT NOT NULL, model TEXT NOT NULL, version INTEGER NOT NULL,
     verdict TEXT NOT NULL, value TEXT, sources TEXT NOT NULL, note TEXT,
     confidence INTEGER, confidence_reason TEXT,
@@ -1454,7 +1454,7 @@ mod tests {
 
 // --- Faithfulness gate: does the extracted claim say what the speaker asserted? ---------------
 
-const FAITH_TABLE: &str = "CREATE TABLE IF NOT EXISTS claim_faith (
+pub(crate) const FAITH_TABLE: &str = "CREATE TABLE IF NOT EXISTS claim_faith (
     claim_key TEXT NOT NULL, ref_model TEXT NOT NULL, ref_variant TEXT NOT NULL, prompt_version INTEGER NOT NULL,
     model TEXT NOT NULL, asserted INTEGER NOT NULL, faithful TEXT NOT NULL, reason TEXT, corrected TEXT,
     created_at TEXT NOT NULL, PRIMARY KEY (claim_key, ref_model, ref_variant, prompt_version, model)) WITHOUT ROWID;";
