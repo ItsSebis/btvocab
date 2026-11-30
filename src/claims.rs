@@ -240,7 +240,11 @@ Rules: copy quotes exactly (same words, same spelling); list each claim ONLY ONC
 
 /// System prompt of the current extraction prompt version.
 pub fn system_prompt() -> &'static str {
-    if prompt_version() >= 2 { SYSTEM_V2 } else { SYSTEM_V1 }
+    system_prompt_v(prompt_version())
+}
+
+fn system_prompt_v(version: i64) -> &'static str {
+    if version >= 2 { SYSTEM_V2 } else { SYSTEM_V1 }
 }
 
 const BATCH_FORMAT: &str = r#"
@@ -252,22 +256,123 @@ const BATCH_SCHEMA_V1: &str = r#"{"type":"object","properties":{"speeches":{"typ
 
 const BATCH_SCHEMA_V2: &str = r#"{"type":"object","properties":{"speeches":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"claims":{"type":"array","items":{"type":"object","properties":{"q":{"type":"string"},"c":{"type":"string"},"t":{"type":"string","enum":["statistik","historisch","rechtlich","zitat","ereignis","vergleich"]},"num":{"type":"boolean"},"quantity":{"type":"string"},"unit":{"type":"string"},"ref_period":{"type":"string"},"ref_area":{"type":"string"},"src":{"type":"string"}},"required":["q","c","t","num","quantity","unit","ref_period","ref_area","src"]}}},"required":["id","claims"]}}},"required":["speeches"]}"#;
 
-fn batch_schema() -> &'static str {
-    if prompt_version() >= 2 { BATCH_SCHEMA_V2 } else { BATCH_SCHEMA_V1 }
+fn batch_schema_v(version: i64) -> &'static str {
+    if version >= 2 { BATCH_SCHEMA_V2 } else { BATCH_SCHEMA_V1 }
+}
+
+/// Fixed pipeline versions for the night runner (later stored in `night_config`).
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct Pipeline {
+    /// CLI alias of the extraction model, e.g. "haiku"; stored as `claude-cli/<m>`.
+    pub extract_model: String,
+    /// Extraction variant `batch<N>` (column `claim_pilot.reasoning`).
+    pub batch: usize,
+    /// Extraction prompt version.
+    pub prompt_version: i64,
+    pub faith_model: String,
+    pub check_model: String,
+    pub check_version: i64,
+}
+
+impl Pipeline {
+    /// `claim_pilot.model` of the extraction run.
+    pub fn ref_model(&self) -> String {
+        format!("claude-cli/{}", self.extract_model)
+    }
+    /// `claim_pilot.reasoning` of the extraction run.
+    pub fn ref_variant(&self) -> String {
+        format!("batch{}", self.batch)
+    }
+}
+
+/// What one job (one `claude -p` call) used.
+#[derive(Debug, Default, Clone)]
+#[allow(dead_code)]
+pub struct JobUsage {
+    pub cost_equiv: f64,
+    pub seconds: f64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub calls: u32,
+    pub model_ids: String,
+}
+
+impl JobUsage {
+    fn of(r: &crate::claudecli::CliReply) -> JobUsage {
+        JobUsage {
+            cost_equiv: r.cost_equiv,
+            seconds: r.seconds,
+            input_tokens: r.input_tokens,
+            output_tokens: r.output_tokens,
+            calls: 1,
+            model_ids: r.model_ids.clone(),
+        }
+    }
+}
+
+/// One `claude -p` call for up to `p.batch` speeches. Returns the usage and the ids that were
+/// stored; ids missing from the reply are not returned (the caller leaves them pending). Usage is
+/// split over the speeches of the call by word share. Stored as model `claude-cli/<model>`,
+/// variant `batch<N>` (always `p.batch`, even for a shorter last chunk). Errors of
+/// `claudecli::run` are returned unchanged (`claudecli::limit_hit` works on them).
+pub fn extract_job(conn: &Connection, data_dir: &Path, p: &Pipeline, speeches: &[PilotSpeech]) -> Result<(JobUsage, Vec<String>)> {
+    conn.execute_batch(SCHEMA)?;
+    let (model, mname, variant) = (p.extract_model.as_str(), p.ref_model(), p.ref_variant());
+    let system = format!("{}{BATCH_FORMAT}", system_prompt_v(p.prompt_version));
+    let user: String = speeches.iter().map(|s| format!("=== {}\n{}\n\n", s.id, user_prompt(s))).collect();
+    let r = crate::claudecli::run(
+        data_dir,
+        &crate::claudecli::CliCall { model, system: &system, user: &user, schema: batch_schema_v(p.prompt_version), tools: "", timeout: std::time::Duration::from_secs(1200) },
+    )?;
+    let words: f64 = speeches.iter().map(|s| s.words as f64).sum();
+    let empty = vec![];
+    let got = r.value["speeches"].as_array().unwrap_or(&empty);
+    eprintln!(
+        "  claude -p {model}: {} speeches, {:.0} words → {} in / {} out tokens, {:.1} s, {} turns, ≈ ${:.4} list-price equivalent",
+        speeches.len(), words, r.input_tokens, r.output_tokens, r.seconds, r.turns, r.cost_equiv
+    );
+    let mut stored = Vec::new();
+    for s in speeches {
+        let Some(e) = got.iter().find(|e| e["id"] == s.id.as_str()) else {
+            eprintln!("    {}: missing from the reply — retried on the next run", s.id);
+            continue;
+        };
+        let share = s.words as f64 / words;
+        let reply = dedupe(serde_json::json!({"claims": e["claims"].clone()}));
+        conn.execute(
+            "INSERT INTO claim_pilot VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?9, ?10, ?11)",
+            params![
+                s.id, mname, p.prompt_version, variant, s.words, (r.input_tokens as f64 * share).round() as i64,
+                (r.output_tokens as f64 * share).round() as i64, r.cost_equiv * share, r.seconds * share,
+                reply.to_string(), crate::fetch::now_iso()
+            ],
+        )?;
+        stored.push(s.id.clone());
+    }
+    Ok((JobUsage::of(&r), stored))
 }
 
 /// Pilot via the Claude Code CLI (`claude -p`, subscription): `batch` speeches per call. Usage is
 /// split over the speeches of a call by word share. Stored as model `claude-cli/<model>`,
-/// variant `batch<N>` (column `reasoning`).
+/// variant `batch<N>` (column `reasoning`). Thin loop over `extract_job`.
 pub fn run_cli(conn: &Connection, data_dir: &Path, model: &str, batch: usize, set: &[PilotSpeech]) -> Result<usize> {
     conn.execute_batch(SCHEMA)?;
-    let (mname, variant) = (format!("claude-cli/{model}"), format!("batch{batch}"));
+    let p = Pipeline {
+        extract_model: model.to_string(),
+        batch,
+        prompt_version: prompt_version(),
+        faith_model: String::new(),
+        check_model: String::new(),
+        check_version: 0,
+    };
+    let (mname, variant) = (p.ref_model(), p.ref_variant());
     let mut todo = Vec::new();
     for s in set.iter().cloned() {
         let exists: Option<i64> = conn
             .query_row(
                 "SELECT 1 FROM claim_pilot WHERE speech_id = ?1 AND model = ?2 AND prompt_version = ?3 AND reasoning = ?4",
-                params![s.id, mname, prompt_version(), variant],
+                params![s.id, mname, p.prompt_version, variant],
                 |r| r.get(0),
             )
             .optional()?;
@@ -275,41 +380,22 @@ pub fn run_cli(conn: &Connection, data_dir: &Path, model: &str, batch: usize, se
             todo.push(s);
         }
     }
-    let system = format!("{}{BATCH_FORMAT}", system_prompt());
     let mut done = 0;
     for chunk in todo.chunks(batch.max(1)) {
-        let user: String = chunk.iter().map(|s| format!("=== {}\n{}\n\n", s.id, user_prompt(s))).collect();
-        let r = crate::claudecli::run(
-            data_dir,
-            &crate::claudecli::CliCall { model, system: &system, user: &user, schema: batch_schema(), tools: "", timeout: std::time::Duration::from_secs(1200) },
-        )?;
-        let words: f64 = chunk.iter().map(|s| s.words as f64).sum();
-        let empty = vec![];
-        let got = r.value["speeches"].as_array().unwrap_or(&empty);
-        eprintln!(
-            "  claude -p {model}: {} speeches, {:.0} words → {} in / {} out tokens, {:.1} s, {} turns, ≈ ${:.4} list-price equivalent",
-            chunk.len(), words, r.input_tokens, r.output_tokens, r.seconds, r.turns, r.cost_equiv
-        );
-        for s in chunk {
-            let Some(e) = got.iter().find(|e| e["id"] == s.id.as_str()) else {
-                eprintln!("    {}: missing from the reply — retried on the next run", s.id);
-                continue;
-            };
-            let share = s.words as f64 / words;
-            let reply = dedupe(serde_json::json!({"claims": e["claims"].clone()}));
-            conn.execute(
-                "INSERT INTO claim_pilot VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?9, ?10, ?11)",
-                params![
-                    s.id, mname, prompt_version(), variant, s.words, (r.input_tokens as f64 * share).round() as i64,
-                    (r.output_tokens as f64 * share).round() as i64, r.cost_equiv * share, r.seconds * share,
-                    reply.to_string(), crate::fetch::now_iso()
-                ],
-            )?;
-            done += 1;
+        match extract_job(conn, data_dir, &p, chunk) {
+            Ok((_, stored)) => done += stored.len(),
+            Err(e) => match crate::claudecli::limit_hit(&e) {
+                Some(l) => {
+                    eprintln!("  {l} — stopping");
+                    break;
+                }
+                None => return Err(e),
+            },
         }
     }
     Ok(done)
 }
+
 
 pub const CHECK_VERSION: i64 = 7;
 
@@ -508,15 +594,91 @@ const CHECK_TABLE: &str = "CREATE TABLE IF NOT EXISTS claim_check (
     input_tokens INTEGER, output_tokens INTEGER, cost_equiv REAL, seconds REAL, turns INTEGER,
     created_at TEXT NOT NULL, PRIMARY KEY (claim_key, model, version)) WITHOUT ROWID;";
 
+/// One `claude -p` call (tools WebSearch,WebFetch) for the given claims, which may be several of
+/// the same speech: `(key "<speech_id>#<index>", speech, claim JSON)`. No DB access, so it can run
+/// in worker threads; store the reply with `check_store`.
+fn check_call(data_dir: &Path, model: &str, version: i64, items: &[(&str, &PilotSpeech, &Value)]) -> Result<crate::claudecli::CliReply> {
+    let (system, schema) = check_prompt(version)?;
+    let user: String = items
+        .iter()
+        .map(|(key, s, c)| {
+            format!(
+                "id: {key}\nDatum der Rede: {}\nRedner/in: {} ({}), Tagesordnungspunkt: {}\nZitat: {}\nBehauptung: {}\n\n",
+                s.date, s.speaker, s.party, if s.top_title.is_empty() { "—" } else { &s.top_title },
+                c["q"].as_str().unwrap_or(""), c["c"].as_str().unwrap_or("")
+            )
+        })
+        .collect();
+    crate::claudecli::run(
+        data_dir,
+        &crate::claudecli::CliCall { model, system, user: &user, schema, tools: "WebSearch,WebFetch", timeout: std::time::Duration::from_secs(1800) },
+    )
+}
+
+/// Store the results of a `check_call` for `keys` (usage split evenly); results for other ids in
+/// the reply are ignored. Table `claim_check` must exist.
+fn check_store(conn: &Connection, mname: &str, version: i64, keys: &[&str], r: &crate::claudecli::CliReply) -> Result<()> {
+    let n = keys.len() as f64;
+    for res in r.value["results"].as_array().cloned().unwrap_or_default() {
+        let key = res["id"].as_str().unwrap_or("");
+        if !keys.contains(&key) {
+            continue;
+        }
+        println!("    {key}: {} ({} %)", res["verdict"].as_str().unwrap_or("?"), res["confidence"]);
+        conn.execute(
+            "INSERT OR REPLACE INTO claim_check (claim_key, model, version, verdict, value, sources, note, confidence,
+                 confidence_reason, input_tokens, output_tokens, cost_equiv, seconds, turns, created_at, raw)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+            params![
+                key, mname, version, res["verdict"].as_str(), res["value"].as_str(), res["sources"].to_string(), res["note"].as_str(),
+                res["confidence"].as_i64(), res["confidence_reason"].as_str(), (r.input_tokens as f64 / n) as i64, (r.output_tokens as f64 / n) as i64,
+                r.cost_equiv / n, r.seconds / n, r.turns as i64, crate::fetch::now_iso(), res.to_string()
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+fn check_tables(conn: &Connection) -> Result<()> {
+    conn.execute_batch(CHECK_TABLE)?;
+    let _ = conn.execute("ALTER TABLE claim_check ADD COLUMN raw TEXT", []);
+    Ok(())
+}
+
+/// Check one claim (key `<speech_id>#<index>` into the claims of the extraction run of `p`) with
+/// one call. The reply goes to `claim_check` (model `claude-cli/<check_model>`, version
+/// `p.check_version`). Errors of `claudecli::run` are returned unchanged. If the reply carries no
+/// result for the key, nothing is stored (the claim stays pending).
+#[allow(dead_code)] // used by the night runner (M3+)
+pub fn check_job(conn: &Connection, data_dir: &Path, p: &Pipeline, speech: &PilotSpeech, claim_key: &str) -> Result<JobUsage> {
+    check_tables(conn)?;
+    let idx: usize = claim_key
+        .rsplit_once('#')
+        .and_then(|(_, i)| i.parse().ok())
+        .with_context(|| format!("bad claim key {claim_key:?}"))?;
+    let reply: String = conn
+        .query_row(
+            "SELECT reply FROM claim_pilot WHERE speech_id = ?1 AND model = ?2 AND reasoning = ?3 AND prompt_version = ?4",
+            params![speech.id, p.ref_model(), p.ref_variant(), p.prompt_version],
+            |r| r.get(0),
+        )
+        .optional()?
+        .with_context(|| format!("no extraction for speech {}", speech.id))?;
+    let v: Value = serde_json::from_str(&reply)?;
+    let claim = v["claims"].get(idx).with_context(|| format!("claim {claim_key} not in the extraction"))?;
+    let r = check_call(data_dir, &p.check_model, p.check_version, &[(claim_key, speech, claim)])?;
+    check_store(conn, &format!("claude-cli/{}", p.check_model), p.check_version, &[claim_key], &r)?;
+    Ok(JobUsage::of(&r))
+}
+
 /// Tier C: `claude -p` with WebSearch/WebFetch drafts verdict suggestions (with sources ranked by
 /// reputation and a self-critical confidence) for the claims of the reference run. `per_call`
 /// claims of the same speech per call, `jobs` CLI processes in parallel; resumable. Results in
 /// `claim_check`; shown in the review queue as AI suggestions, never as verdicts.
 #[allow(clippy::too_many_arguments)]
 pub fn check_cli(conn: &Connection, data_dir: &Path, model: &str, ref_model: &str, ref_variant: &str, set: &[PilotSpeech], version: i64, only_numeric: bool, limit: Option<usize>, per_call: usize, jobs: usize) -> Result<()> {
-    conn.execute_batch(CHECK_TABLE)?;
-    let _ = conn.execute("ALTER TABLE claim_check ADD COLUMN raw TEXT", []);
-    let (system, schema) = check_prompt(version)?;
+    check_tables(conn)?;
+    check_prompt(version)?;
     let mname = format!("claude-cli/{model}");
     let by_id: std::collections::HashMap<String, PilotSpeech> = set.iter().map(|s| (s.id.clone(), s.clone())).collect();
     let mut st = conn.prepare("SELECT speech_id, reply FROM claim_pilot WHERE model = ?1 AND reasoning = ?2 AND prompt_version = ?3 ORDER BY speech_id")?;
@@ -554,21 +716,8 @@ pub fn check_cli(conn: &Connection, data_dir: &Path, model: &str, ref_model: &st
             let (tx, queue, by_id) = (tx.clone(), &queue, &by_id);
             scope.spawn(move || loop {
                 let Some(group) = queue.lock().unwrap().next() else { break };
-                let user: String = group
-                    .iter()
-                    .map(|(key, sid, c)| {
-                        let s = &by_id[sid];
-                        format!(
-                            "id: {key}\nDatum der Rede: {}\nRedner/in: {} ({}), Tagesordnungspunkt: {}\nZitat: {}\nBehauptung: {}\n\n",
-                            s.date, s.speaker, s.party, if s.top_title.is_empty() { "—" } else { &s.top_title },
-                            c["q"].as_str().unwrap_or(""), c["c"].as_str().unwrap_or("")
-                        )
-                    })
-                    .collect();
-                let r = crate::claudecli::run(
-                    data_dir,
-                    &crate::claudecli::CliCall { model, system, user: &user, schema, tools: "WebSearch,WebFetch", timeout: std::time::Duration::from_secs(1800) },
-                );
+                let items: Vec<(&str, &PilotSpeech, &Value)> = group.iter().map(|(key, sid, c)| (key.as_str(), &by_id[sid], c)).collect();
+                let r = check_call(data_dir, model, version, &items);
                 if tx.send((group, r)).is_err() {
                     break;
                 }
@@ -579,29 +728,19 @@ pub fn check_cli(conn: &Connection, data_dir: &Path, model: &str, ref_model: &st
             let r = match r {
                 Ok(r) => r,
                 Err(e) => {
-                    eprintln!("  call failed ({} claims, retried on the next run): {e:#}", group.len());
+                    if let Some(l) = crate::claudecli::limit_hit(&e) {
+                        // Stop handing out work; calls already running still finish.
+                        eprintln!("  {l} — stopping");
+                        queue.lock().unwrap().by_ref().for_each(drop);
+                    } else {
+                        eprintln!("  call failed ({} claims, retried on the next run): {e:#}", group.len());
+                    }
                     continue;
                 }
             };
             eprintln!("  {} claims → {} in / {} out tokens, {} turns, {:.0} s, ≈ ${:.3} equivalent", group.len(), r.input_tokens, r.output_tokens, r.turns, r.seconds, r.cost_equiv);
-            let n = group.len() as f64;
-            for res in r.value["results"].as_array().cloned().unwrap_or_default() {
-                let key = res["id"].as_str().unwrap_or("");
-                if !group.iter().any(|(k, _, _)| k == key) {
-                    continue;
-                }
-                println!("    {key}: {} ({} %)", res["verdict"].as_str().unwrap_or("?"), res["confidence"]);
-                conn.execute(
-                    "INSERT OR REPLACE INTO claim_check (claim_key, model, version, verdict, value, sources, note, confidence,
-                         confidence_reason, input_tokens, output_tokens, cost_equiv, seconds, turns, created_at, raw)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
-                    params![
-                        key, mname, version, res["verdict"].as_str(), res["value"].as_str(), res["sources"].to_string(), res["note"].as_str(),
-                        res["confidence"].as_i64(), res["confidence_reason"].as_str(), (r.input_tokens as f64 / n) as i64, (r.output_tokens as f64 / n) as i64,
-                        r.cost_equiv / n, r.seconds / n, r.turns as i64, crate::fetch::now_iso(), res.to_string()
-                    ],
-                )?;
-            }
+            let keys: Vec<&str> = group.iter().map(|(k, _, _)| k.as_str()).collect();
+            check_store(conn, &mname, version, &keys, &r)?;
         }
         Ok(())
     })?;
@@ -1193,6 +1332,124 @@ mod tests {
         assert_eq!(norm("Die  Inflation lag bei 2,2 %!"), "die inflation lag bei 2 2");
         assert!(norm("„Das ist – so – falsch“, sagte er.").contains(&norm("das ist so falsch")));
     }
+
+    // --- per-job functions with a fake `claude` binary ----------------------------------------
+
+    static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Run `f` with BTVOCAB_CLAUDE_BIN = the fake CLI printing `output` (or `raw`) and a temp data dir.
+    fn with_fake<T>(output: &str, raw: &str, f: impl FnOnce(&Path) -> T) -> T {
+        let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let bin = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-claude-claims.sh");
+        // SAFETY: serialised by ENV; no other test touches these variables.
+        unsafe {
+            std::env::set_var("BTVOCAB_CLAUDE_BIN", bin);
+            std::env::set_var("FAKE_OUTPUT", output);
+            std::env::set_var("FAKE_RAW", raw);
+        }
+        let dir = std::env::temp_dir().join(format!("btvocab-claims-test-{}-{}", std::process::id(), crate::fetch::now_iso().replace([':', '.'], "-")));
+        let r = f(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        r
+    }
+
+    fn pipeline() -> Pipeline {
+        Pipeline { extract_model: "haiku".into(), batch: 5, prompt_version: 2, faith_model: "haiku".into(), check_model: "sonnet".into(), check_version: 7 }
+    }
+
+    fn speech(id: &str, words: i64) -> PilotSpeech {
+        PilotSpeech {
+            id: id.into(), wahlperiode: 21, party: "SPD".into(), speaker: "A B".into(), date: "2025-06-01".into(),
+            session: 5, top_title: "Haushalt".into(), words, text: "Text der Rede.".into(),
+        }
+    }
+
+    const TWO_CLAIMS: &str = r#"{"speeches":[{"id":"s1","claims":[{"q":"a","c":"x","t":"statistik","num":true,"src":""},{"q":"b","c":"y","t":"ereignis","num":false,"src":""}]}]}"#;
+    const LIMIT: &str = r#"{"type":"result","subtype":"success","is_error":true,"result":"You've hit your 5-hour limit · resets 11:10am (UTC)"}"#;
+
+    fn set_fake_output(out: &str) {
+        // SAFETY: only called inside `with_fake`, which holds ENV.
+        unsafe { std::env::set_var("FAKE_OUTPUT", out) };
+    }
+
+    fn extract_s1(conn: &Connection, dir: &Path) {
+        let (u, ids) = extract_job(conn, dir, &pipeline(), &[speech("s1", 100)]).unwrap();
+        assert_eq!(u.calls, 1);
+        assert_eq!(ids, vec!["s1"]);
+    }
+
+    #[test]
+    fn extract_job_stores_batch_variant_and_skips_missing() {
+        with_fake(TWO_CLAIMS, "", |dir| {
+            let conn = Connection::open_in_memory().unwrap();
+            let (u, ids) = extract_job(&conn, dir, &pipeline(), &[speech("s1", 100), speech("s2", 300)]).unwrap();
+            assert_eq!(ids, vec!["s1"]);
+            assert_eq!((u.calls, u.model_ids.as_str()), (1, "m"));
+            assert!((u.cost_equiv - 0.01).abs() < 1e-9 && u.input_tokens == 10 && u.output_tokens == 5);
+            let rows: Vec<(String, String, i64, String)> = conn
+                .prepare("SELECT speech_id, model, prompt_version, reasoning FROM claim_pilot").unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+            assert_eq!(rows, vec![("s1".to_string(), "claude-cli/haiku".to_string(), 2, "batch5".to_string())]);
+            let reply: String = conn.query_row("SELECT reply FROM claim_pilot", [], |r| r.get(0)).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&reply).unwrap()["claims"].as_array().unwrap().len(), 2);
+        });
+    }
+
+    #[test]
+    fn faith_job_writes_rows_once() {
+        with_fake(TWO_CLAIMS, "", |dir| {
+            let conn = Connection::open_in_memory().unwrap();
+            extract_s1(&conn, dir);
+            set_fake_output(r#"{"claims":[{"i":0,"asserted":true,"faithful":"ja","reason":"r","corrected":""},{"i":1,"asserted":false,"faithful":"nein","reason":"r2","corrected":"c"}]}"#);
+            let u = faith_job(&conn, dir, &pipeline(), &speech("s1", 100)).unwrap();
+            assert_eq!(u.calls, 1);
+            let rows: Vec<(String, String, String, i64, String, bool, String)> = conn
+                .prepare("SELECT claim_key, ref_model, ref_variant, prompt_version, model, asserted, faithful FROM claim_faith ORDER BY claim_key").unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+            let m = |k: &str, a: bool, f: &str| (k.to_string(), "claude-cli/haiku".to_string(), "batch5".to_string(), 2, "claude-cli/haiku".to_string(), a, f.to_string());
+            assert_eq!(rows, vec![m("s1#0", true, "ja"), m("s1#1", false, "nein")]);
+            // Everything judged: no second call.
+            assert_eq!(faith_job(&conn, dir, &pipeline(), &speech("s1", 100)).unwrap().calls, 0);
+        });
+    }
+
+    #[test]
+    fn check_job_writes_one_row() {
+        with_fake(TWO_CLAIMS, "", |dir| {
+            let conn = Connection::open_in_memory().unwrap();
+            extract_s1(&conn, dir);
+            set_fake_output(r#"{"results":[{"id":"s1#1","verdict":"bestätigt","value":"v","sources":[],"note":"n","confidence":80,"confidence_reason":"r"}]}"#);
+            let u = check_job(&conn, dir, &pipeline(), &speech("s1", 100), "s1#1").unwrap();
+            assert_eq!((u.calls, u.model_ids.as_str()), (1, "m"));
+            let rows: Vec<(String, String, i64, String, i64, Option<String>)> = conn
+                .prepare("SELECT claim_key, model, version, verdict, confidence, raw FROM claim_check").unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].0, "s1#1");
+            assert_eq!((rows[0].1.as_str(), rows[0].2, rows[0].3.as_str(), rows[0].4), ("claude-cli/sonnet", 7, "bestätigt", 80));
+            assert!(rows[0].5.is_some());
+            // Out-of-range index is an error, not a call.
+            assert!(check_job(&conn, dir, &pipeline(), &speech("s1", 100), "s1#9").is_err());
+        });
+    }
+
+    #[test]
+    fn limit_hit_propagates_from_all_jobs() {
+        with_fake(TWO_CLAIMS, "", |dir| {
+            let conn = Connection::open_in_memory().unwrap();
+            extract_s1(&conn, dir);
+            // SAFETY: inside `with_fake`, which holds ENV.
+            unsafe { std::env::set_var("FAKE_RAW", LIMIT) };
+            let p = pipeline();
+            let s = speech("s1", 100);
+            let e = check_job(&conn, dir, &p, &s, "s1#0").unwrap_err();
+            assert_eq!(crate::claudecli::limit_hit(&e).unwrap().reset.as_deref(), Some("11:10am (UTC)"));
+            assert!(crate::claudecli::limit_hit(&faith_job(&conn, dir, &p, &s).unwrap_err()).is_some());
+            assert!(crate::claudecli::limit_hit(&extract_job(&conn, dir, &p, &[speech("s9", 10)]).unwrap_err()).is_some());
+            let n: i64 = conn.query_row("SELECT COUNT(*) FROM claim_check", [], |r| r.get(0)).unwrap();
+            assert_eq!(n, 0);
+        });
+    }
 }
 
 // --- Faithfulness gate: does the extracted claim say what the speaker asserted? ---------------
@@ -1220,6 +1477,68 @@ Sei streng: im Zweifel \"teilweise\". Gib jede Nummer genau einmal zurück.";
 
 const FAITH_SCHEMA: &str = r#"{"type":"object","properties":{"claims":{"type":"array","items":{"type":"object","properties":{"i":{"type":"integer"},"asserted":{"type":"boolean"},"faithful":{"type":"string","enum":["ja","teilweise","nein"]},"reason":{"type":"string"},"corrected":{"type":"string"}},"required":["i","asserted","faithful","reason","corrected"]}}},"required":["claims"]}"#;
 
+/// Faithfulness of the not-yet-judged claims of one speech (one call, no tools; Ok with
+/// `calls == 0` if there is nothing to do). With `only_checked`, only claims that already have a
+/// `claim_check` row are judged. Returns the usage and the number of claims stored.
+#[allow(clippy::too_many_arguments)]
+fn faith_speech(conn: &Connection, data_dir: &Path, model: &str, ref_model: &str, ref_variant: &str, pv: i64, sp: &PilotSpeech, only_checked: bool) -> Result<(JobUsage, usize)> {
+    conn.execute_batch(FAITH_TABLE)?;
+    conn.execute_batch(CHECK_TABLE)?;
+    let mname = format!("claude-cli/{model}");
+    let reply: Option<String> = conn
+        .query_row(
+            "SELECT reply FROM claim_pilot WHERE speech_id = ?1 AND model = ?2 AND reasoning = ?3 AND prompt_version = ?4",
+            params![sp.id, ref_model, ref_variant, pv],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(reply) = reply else { return Ok((JobUsage::default(), 0)) };
+    let v: Value = serde_json::from_str(&reply)?;
+    let mut todo = Vec::new();
+    for (k, c) in v["claims"].as_array().cloned().unwrap_or_default().into_iter().enumerate() {
+        let key = format!("{}#{k}", sp.id);
+        let have: bool = conn.query_row(
+            "SELECT COUNT(*) > 0 FROM claim_faith WHERE claim_key = ?1 AND ref_model = ?2 AND ref_variant = ?3 AND prompt_version = ?4 AND model = ?5",
+            params![key, ref_model, ref_variant, pv, mname],
+            |r| r.get(0),
+        )?;
+        let checked: bool = conn.query_row("SELECT COUNT(*) > 0 FROM claim_check WHERE claim_key = ?1", params![key], |r| r.get(0))?;
+        if !have && (checked || !only_checked) {
+            todo.push((k, key, c));
+        }
+    }
+    if todo.is_empty() {
+        return Ok((JobUsage::default(), 0));
+    }
+    let list: String = todo.iter().map(|(k, _, c)| format!("{k}. q: {}\n   c: {}\n", c["q"].as_str().unwrap_or(""), c["c"].as_str().unwrap_or(""))).collect();
+    let user = format!("Rede von {} ({}), {}:\n\n{}\n\n=== Behauptungen\n{}", sp.speaker, sp.party, sp.date, sp.text, list);
+    let r = crate::claudecli::run(
+        data_dir,
+        &crate::claudecli::CliCall { model, system: FAITH_SYSTEM, user: &user, schema: FAITH_SCHEMA, tools: "", timeout: std::time::Duration::from_secs(600) },
+    )?;
+    let now = crate::fetch::now_iso();
+    let mut done = 0;
+    for a in r.value["claims"].as_array().cloned().unwrap_or_default() {
+        let i = a["i"].as_u64().unwrap_or(u64::MAX) as usize;
+        let Some((_, key, _)) = todo.iter().find(|(k, _, _)| *k == i) else { continue };
+        conn.execute(
+            "INSERT OR REPLACE INTO claim_faith VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![key, ref_model, ref_variant, pv, mname, a["asserted"] == true, a["faithful"].as_str().unwrap_or("teilweise"),
+                    a["reason"].as_str(), a["corrected"].as_str(), now],
+        )?;
+        done += 1;
+    }
+    eprintln!("  {}: {} claims, {:.0} s, ≈ ${:.3}", sp.id, todo.len(), r.seconds, r.cost_equiv);
+    Ok((JobUsage::of(&r), done))
+}
+
+/// Faithfulness for all not-yet-judged claims of one speech (one call; Ok with `calls == 0` if
+/// nothing to do). Results in `claim_faith`. Errors of `claudecli::run` are returned unchanged.
+#[allow(dead_code)] // used by the night runner (M3+)
+pub fn faith_job(conn: &Connection, data_dir: &Path, p: &Pipeline, speech: &PilotSpeech) -> Result<JobUsage> {
+    Ok(faith_speech(conn, data_dir, &p.faith_model, &p.ref_model(), &p.ref_variant(), p.prompt_version, speech, false)?.0)
+}
+
 /// Faithfulness check (claude -p, no tools): one call per speech with the full text and all
 /// claims of the reference run that have a check result. Resumable; results in `claim_faith`.
 pub fn faith_cli(conn: &Connection, data_dir: &Path, model: &str, ref_model: &str, ref_variant: &str, set: &[PilotSpeech], only_checked: bool) -> Result<()> {
@@ -1228,58 +1547,24 @@ pub fn faith_cli(conn: &Connection, data_dir: &Path, model: &str, ref_model: &st
     let mname = format!("claude-cli/{model}");
     let (mut calls, mut cost, mut done) = (0, 0.0, 0);
     for sp in set {
-        let reply: Option<String> = conn
-            .query_row(
-                "SELECT reply FROM claim_pilot WHERE speech_id = ?1 AND model = ?2 AND reasoning = ?3 AND prompt_version = ?4",
-                params![sp.id, ref_model, ref_variant, prompt_version()],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let Some(reply) = reply else { continue };
-        let v: Value = serde_json::from_str(&reply)?;
-        let mut todo = Vec::new();
-        for (k, c) in v["claims"].as_array().cloned().unwrap_or_default().into_iter().enumerate() {
-            let key = format!("{}#{k}", sp.id);
-            let have: bool = conn.query_row(
-                "SELECT COUNT(*) > 0 FROM claim_faith WHERE claim_key = ?1 AND ref_model = ?2 AND ref_variant = ?3 AND prompt_version = ?4 AND model = ?5",
-                params![key, ref_model, ref_variant, prompt_version(), mname],
-                |r| r.get(0),
-            )?;
-            let checked: bool = conn.query_row("SELECT COUNT(*) > 0 FROM claim_check WHERE claim_key = ?1", params![key], |r| r.get(0))?;
-            if !have && (checked || !only_checked) {
-                todo.push((k, key, c));
+        match faith_speech(conn, data_dir, model, ref_model, ref_variant, prompt_version(), sp, only_checked) {
+            Ok((u, n)) => {
+                calls += u.calls;
+                cost += u.cost_equiv;
+                done += n;
             }
-        }
-        if todo.is_empty() {
-            continue;
-        }
-        let list: String = todo.iter().map(|(k, _, c)| format!("{k}. q: {}\n   c: {}\n", c["q"].as_str().unwrap_or(""), c["c"].as_str().unwrap_or(""))).collect();
-        let user = format!("Rede von {} ({}), {}:\n\n{}\n\n=== Behauptungen\n{}", sp.speaker, sp.party, sp.date, sp.text, list);
-        let r = crate::claudecli::run(
-            data_dir,
-            &crate::claudecli::CliCall { model, system: FAITH_SYSTEM, user: &user, schema: FAITH_SCHEMA, tools: "", timeout: std::time::Duration::from_secs(600) },
-        );
-        let r = match r {
-            Ok(r) => r,
             Err(e) => {
+                if let Some(l) = crate::claudecli::limit_hit(&e) {
+                    eprintln!("  {l} — stopping");
+                    break;
+                }
+                // Database / parse errors abort as before; only failed calls are skipped.
+                if e.downcast_ref::<rusqlite::Error>().is_some() || e.downcast_ref::<serde_json::Error>().is_some() {
+                    return Err(e);
+                }
                 eprintln!("  {}: call failed: {e:#}", sp.id);
-                continue;
             }
-        };
-        calls += 1;
-        cost += r.cost_equiv;
-        let now = crate::fetch::now_iso();
-        for a in r.value["claims"].as_array().cloned().unwrap_or_default() {
-            let i = a["i"].as_u64().unwrap_or(u64::MAX) as usize;
-            let Some((_, key, _)) = todo.iter().find(|(k, _, _)| *k == i) else { continue };
-            conn.execute(
-                "INSERT OR REPLACE INTO claim_faith VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                params![key, ref_model, ref_variant, prompt_version(), mname, a["asserted"] == true, a["faithful"].as_str().unwrap_or("teilweise"),
-                        a["reason"].as_str(), a["corrected"].as_str(), now],
-            )?;
-            done += 1;
         }
-        eprintln!("  {}: {} claims, {:.0} s, ≈ ${:.3}", sp.id, todo.len(), r.seconds, r.cost_equiv);
     }
     eprintln!("claims faithful: {done} judged in {calls} calls, ≈ ${cost:.2} list-price equivalent");
     let mut st = conn.prepare(
