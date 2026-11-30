@@ -34,10 +34,18 @@ pub trait Clock {
     fn sleep(&self, d: Duration);
 }
 
+/// Time zone of the night window ("01:00–10:00" means German time), override: BTVOCAB_TZ.
+pub const NIGHT_TZ: &str = "Europe/Berlin";
+
+pub fn night_tz() -> String {
+    std::env::var("BTVOCAB_TZ").unwrap_or_else(|_| NIGHT_TZ.to_string())
+}
+
 pub struct SystemClock;
 impl Clock for SystemClock {
     fn now(&self) -> jiff::ZonedDateTime {
-        jiff::ZonedDateTime::now()
+        let now = jiff::ZonedDateTime::now();
+        now.in_tz(&night_tz()).unwrap_or(now)
     }
     fn sleep(&self, d: Duration) {
         // Sleep in short steps so a shutdown signal is noticed quickly.
@@ -201,6 +209,68 @@ pub struct RunSummary {
     pub limit_message: Option<String>,
 }
 
+// --- Adaptive calibration (plan §0a.2, M6) ---------------------------------------------------
+
+/// Nights to keep the budget unchanged after a limit hit.
+const HOLD_NIGHTS: i64 = 3;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Calibration {
+    pub budget: f64,
+    pub weekly_cap: f64,
+    pub hold: i64,
+    /// Why the limits change; None = limits unchanged (hold may still count down).
+    pub reason: Option<String>,
+}
+
+fn cents(x: f64) -> f64 {
+    (x * 100.0).round() / 100.0
+}
+
+/// New limits after a night (pure). Limit hit → 75 % of that night's spend, weekly cap scaled the
+/// same, hold for 3 nights. Night ended on its budget without a hit (and no hold) → +50 % budget
+/// and weekly cap (cap never above the ceiling). Anything else → unchanged.
+pub fn calibrate(cfg: &Config, hold: i64, s: &RunSummary) -> Calibration {
+    let keep = Calibration { budget: cfg.budget, weekly_cap: cfg.weekly_cap, hold: (hold - 1).max(0), reason: None };
+    if cfg.frozen {
+        return Calibration { hold, ..keep };
+    }
+    match s.stop_reason.as_str() {
+        "limit" => {
+            let budget = cents((0.75 * s.cost_equiv).max(0.5));
+            let weekly = cents((cfg.weekly_cap * budget / cfg.budget.max(0.01)).min(cfg.weekly_cap));
+            Calibration {
+                budget,
+                weekly_cap: weekly,
+                hold: HOLD_NIGHTS,
+                reason: Some(format!("usage limit hit after ${:.2} → budget ${budget:.2}, hold {HOLD_NIGHTS} nights", s.cost_equiv)),
+            }
+        }
+        "budget" if hold == 0 => {
+            let budget = cents(cfg.budget * 1.5);
+            let weekly = cents((cfg.weekly_cap * 1.5).min(cfg.weekly_ceiling));
+            Calibration { budget, weekly_cap: weekly, hold: 0, reason: Some(format!("budget ${:.2} used without a limit hit → ${budget:.2}", cfg.budget)) }
+        }
+        _ => keep,
+    }
+}
+
+/// Apply `calibrate` to the stored config (logged in night_config_log with reason 'calibration').
+pub fn apply_calibration(conn: &Connection, s: &RunSummary) -> Result<Calibration> {
+    ensure_tables(conn)?;
+    let cfg = Config::load(conn)?;
+    let hold: i64 = conn.query_row("SELECT calib_hold FROM night_config WHERE id = 1", [], |r| r.get(0))?;
+    let c = calibrate(&cfg, hold, s);
+    if let Some(reason) = &c.reason {
+        nightly::set(conn, "budget", &c.budget.to_string(), reason)?;
+        nightly::set(conn, "weekly_cap", &c.weekly_cap.to_string(), reason)?;
+    }
+    if c.hold != hold {
+        conn.execute("UPDATE night_config SET calib_hold = ?1 WHERE id = 1", [c.hold])?;
+    }
+    Ok(c)
+}
+
 const RUN_COLUMNS: &[(&str, &str)] = &[("cli_version", "TEXT"), ("paused_seconds", "REAL")];
 
 pub fn ensure_tables(conn: &Connection) -> Result<()> {
@@ -214,6 +284,11 @@ pub fn ensure_tables(conn: &Connection) -> Result<()> {
         if !has {
             conn.execute_batch(&format!("ALTER TABLE night_run ADD COLUMN {col} {ty}"))?;
         }
+    }
+    let has_hold: bool =
+        conn.query_row("SELECT COUNT(*) > 0 FROM pragma_table_info('night_config') WHERE name = 'calib_hold'", [], |r| r.get(0))?;
+    if !has_hold {
+        conn.execute_batch("ALTER TABLE night_config ADD COLUMN calib_hold INTEGER NOT NULL DEFAULT 0")?;
     }
     Ok(())
 }
@@ -521,10 +596,18 @@ pub fn run_night(conn: &Connection, data_dir: PathBuf, overrides: Overrides) -> 
     };
     // Refresh the queue first (new speeches, sample top-up); cheap, no LLM calls.
     let cfg = Config::load(conn)?;
-    let today = jiff::ZonedDateTime::now().date().to_string();
+    let today = SystemClock.now().date().to_string();
     eprintln!("night: enqueue → {}", nightly::enqueue(conn, &cfg, &today)?);
     let mut exec = ClaudeExecutor { data_dir };
+    let scheduled = overrides.until.is_none() && overrides.budget.is_none() && overrides.weekly_cap.is_none() && overrides.pause_when_active.is_none();
     let s = Runner { conn, clock: &SystemClock, probe: &ProcProbe, exec: &mut exec, overrides, cli_version }.run()?;
+    // Only plain scheduled runs calibrate; manual runs with overrides say nothing about capacity.
+    if scheduled {
+        let c = apply_calibration(conn, &s)?;
+        if let Some(r) = c.reason {
+            eprintln!("night: calibration: {r}");
+        }
+    }
     eprintln!(
         "night: stopped ({}{}) — {} calls, ≈ ${:.2}, done extract/faith/check {}/{}/{}, failed {}",
         s.stop_reason,
@@ -809,6 +892,52 @@ mod tests {
         let probe = idle(&clock);
         let s = Runner { conn: &c, clock: &clock, probe: &probe, exec: &mut ex, overrides: Overrides::default(), cli_version: None }.run().unwrap();
         assert_eq!((s.stop_reason.as_str(), s.done[2]), ("budget", 2));
+    }
+
+    fn summary(stop: &str, cost: f64) -> RunSummary {
+        RunSummary { run_id: 1, stop_reason: stop.into(), calls: 1, cost_equiv: cost, done: [0; 3], failed: 0, limit_message: None }
+    }
+
+    #[test]
+    fn calibration_rules() {
+        let c = db(0);
+        let mut cfg = Config::load(&c).unwrap(); // budget 10, weekly 60, ceiling 150
+        let up = calibrate(&cfg, 0, &summary("budget", 10.1));
+        assert_eq!((up.budget, up.weekly_cap, up.hold), (15.0, 90.0, 0));
+        // Ceiling caps the weekly limit.
+        cfg.weekly_cap = 120.0;
+        assert_eq!(calibrate(&cfg, 0, &summary("budget", 10.0)).weekly_cap, 150.0);
+        cfg.weekly_cap = 60.0;
+        // Limit hit: 75 % of the night's spend, weekly scaled alike, hold 3.
+        let down = calibrate(&cfg, 0, &summary("limit", 8.0));
+        assert_eq!((down.budget, down.weekly_cap, down.hold), (6.0, 36.0, 3));
+        // During the hold, a budget stop doesn't raise; hold counts down.
+        let held = calibrate(&cfg, 3, &summary("budget", 10.0));
+        assert_eq!((held.budget, held.hold, held.reason.is_none()), (10.0, 2, true));
+        // Other stops change nothing.
+        for stop in ["window_end", "done", "user_active", "weekly_cap", "shutdown", "error"] {
+            assert!(calibrate(&cfg, 0, &summary(stop, 3.0)).reason.is_none(), "{stop}");
+        }
+        // Frozen: nothing changes, not even the hold.
+        cfg.frozen = true;
+        assert_eq!(calibrate(&cfg, 2, &summary("limit", 8.0)), Calibration { budget: 10.0, weekly_cap: 60.0, hold: 2, reason: None });
+    }
+
+    #[test]
+    fn calibration_is_stored_and_logged() {
+        let c = db(0);
+        let r = apply_calibration(&c, &summary("limit", 4.0)).unwrap();
+        assert_eq!(r.budget, 3.0);
+        let cfg = Config::load(&c).unwrap();
+        let hold: i64 = c.query_row("SELECT calib_hold FROM night_config", [], |r| r.get(0)).unwrap();
+        assert_eq!((cfg.budget, cfg.weekly_cap, hold), (3.0, 18.0, 3));
+        let n: i64 = c.query_row("SELECT COUNT(*) FROM night_config_log WHERE reason LIKE 'usage limit%'", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 2);
+    }
+
+    #[test]
+    fn system_clock_uses_night_tz() {
+        assert_eq!(SystemClock.now().time_zone().iana_name(), Some(night_tz().as_str()));
     }
 
     #[test]

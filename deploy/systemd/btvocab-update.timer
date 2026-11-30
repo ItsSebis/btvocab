@@ -2,7 +2,7 @@
 Description=Daily btvocab update (protocols appear the next working day)
 
 [Timer]
-OnCalendar=*-*-* 07:30:00
+OnCalendar=*-*-* 07:30:00 Europe/Berlin
 RandomizedDelaySec=20m
 Persistent=true
 
