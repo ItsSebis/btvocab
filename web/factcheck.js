@@ -98,20 +98,33 @@ const suggestLine = (g) => h('details', { class: 'sugline' },
 /* ---------- alpha: newest AI-checked claims per party ---------- */
 function alphaCard(a, compact) {
   const st = SUG[a.verdict] || 'na';
-  return h('article', { class: 'claim alpha' + (compact ? ' compact' : '') },
-    h('div', { class: 'claim-head' }, badge(st),
-      h('span', { class: 'conf strong', title: 'Geprüfte Konfidenz: Selbsteinschätzung des Modells, begrenzt durch eine Regelbewertung der Quellen und die automatische Belegprüfung', text: `Konfidenz ${a.audited} %` }),
-      h('span', { class: 'ctype', text: `KI-geprüft, nicht von Menschen bestätigt` })),
+  const state = a.review ? a.review.state : 'unconfirmed';
+  const human = a.human === true;
+  const label = human
+    ? h('span', { class: 'status human', title: 'Ein Mensch hat die Aussage, das Urteil und die Quellen geprüft.', text: 'Von Menschen geprüft' })
+    : h('span', { class: 'status unconf', title: 'Dieses Urteil hat ein Sprachmodell vorgeschlagen. Kein Mensch hat es bestätigt.', text: 'Unbestätigt – KI-Vorschlag' });
+  const ai = a.ai_suggestion;
+  const aiWas = ai ? h('div', { class: 'ai-was' },
+    h('p', {}, h('b', { text: 'KI-Vorschlag war: ' }), badge(SUG[ai.verdict] || 'na'), ' ', h('span', { class: 'conf', text: ai.audited == null ? '' : `geprüfte Konfidenz ${ai.audited} %` })),
+    ai.note ? h('p', { class: 'claim-src', text: ai.note }) : null) : null;
+  const humanSrc = a.review && a.review.source_url ? h('p', {}, h('b', { text: 'Quelle der Prüfung: ' }), h('a', { href: a.review.source_url, rel: 'noopener', text: a.review.source_url })) : null;
+  const HUMAN_NOTE = { confirmed: 'Das KI-Urteil wurde von einem Menschen bestätigt.', corrected: 'Das Urteil wurde von einem Menschen korrigiert.', not_checkable: 'Ein Mensch hat die Aussage als nicht prüfbar eingestuft.' };
+  return h('article', { class: 'claim alpha' + (compact ? ' compact' : '') + (human ? ' reviewed' : ' unreviewed') },
+    h('div', { class: 'claim-head' }, badge(st), label,
+      human ? null : h('span', { class: 'conf strong', title: 'Geprüfte Konfidenz: Selbsteinschätzung des Modells, begrenzt durch eine Regelbewertung der Quellen und die automatische Belegprüfung', text: `Konfidenz ${a.audited} %` }),
+      human ? h('span', { class: 'ctype', text: HUMAN_NOTE[state] || '' }) : null),
     h('blockquote', { text: `„${a.q}“` }),
     h('p', { class: 'claim-norm' }, h('b', { text: 'Prüfbare Aussage: ' }), a.c),
     faithNote(a),
-    compact ? null : [
-      a.value ? h('p', {}, h('b', { text: 'Laut Quelle: ' }), a.value) : null,
-      a.note ? h('p', { class: 'claim-find' }, h('b', { text: 'Einordnung: ' }), a.note) : null,
-      sourceList(a),
-      h('p', { class: 'claim-src' }, h('b', { text: 'Selbsteinschätzung: ' }), a.confidence_reason || '–'),
-      h('p', { class: 'conf-row' }, `Modell ${a.confidence ?? '–'} % · Regelbewertung ${a.rubric ?? '–'} % · Beleg automatisch gefunden: ${a.evidence ? 'ja' : 'nein'}`),
-    ],
+    state === 'corrected' ? [a.note ? h('p', { class: 'claim-find' }, h('b', { text: 'Einordnung: ' }), a.note) : null, humanSrc, aiWas]
+      : state === 'not_checkable' ? [humanSrc, aiWas]
+      : compact ? null : [
+        a.value ? h('p', {}, h('b', { text: 'Laut Quelle: ' }), a.value) : null,
+        a.note ? h('p', { class: 'claim-find' }, h('b', { text: 'Einordnung: ' }), a.note) : null,
+        sourceList(a),
+        h('p', { class: 'claim-src' }, h('b', { text: 'Selbsteinschätzung: ' }), a.confidence_reason || '–'),
+        h('p', { class: 'conf-row' }, `Modell ${a.confidence ?? '–'} % · Regelbewertung ${a.rubric ?? '–'} % · Beleg automatisch gefunden: ${a.evidence ? 'ja' : 'nein'}`),
+      ],
     h('p', { class: 'claim-meta' }, h('i', { class: 'dot', style: { background: color(a.party) } }),
       `${a.speaker} (${short(a.party)}) · ${fmtDate(a.date)} · `, h('a', { href: pdfUrl(a), text: `Plenarprotokoll ${a.wp}/${a.session}` })));
 }
@@ -143,12 +156,15 @@ function iterationTable(A) {
     h('p', { class: 'note', text: 'Ergebnis: Ab v3 gibt es keine voreiligen „widerlegt“ mehr, und die Belegzitate sind fast immer echt. Die Unterschiede zwischen v3 und v8 liegen im Zufallsbereich – v5 und seine identische Wiederholung v8 unterscheiden sich um 18 Prozentpunkte. Die Konfidenz des Modells ist über alle Versionen nicht gestiegen (52–58 %).' }));
 }
 
+const humanTotal = (A) => A.parties.reduce((n, p) => n + p.claims.filter((c) => c.human).length, 0);
+const unconfirmedTotal = (A) => A.parties.reduce((n, p) => n + p.claims.filter((c) => c.shown && !c.human).length, 0);
+
 function alphaSection(A) {
   const parties = sortParties(A.parties.map((p) => p.party)).map((p) => A.parties.find((x) => x.party === p));
   const SHOWN = 3;
   return h('section', {},
-    h('h2', { text: 'Neueste geprüfte Aussagen je Fraktion' }),
-    h('p', { class: 'sub', text: `Aus den jeweils drei neuesten Debattenreden jeder Fraktion. Ein Sprachmodell (${A.model}) hat jede Behauptung mit Websuche recherchiert. Gezeigt werden Aussagen, deren Beleg die automatische Prüfung im Quelltext wiedergefunden hat deren geprüfte Konfidenz mindestens ${A.gate} % beträgt und bei denen ein zweiter Modelldurchlauf bestätigt hat, dass die geprüfte Aussage wirklich das wiedergibt, was in der Rede behauptet wurde (keine Fragen, keine fremden Zitate, keine hinzugedichteten Details) – dieselben Regeln für alle Fraktionen. Alle übrigen stehen darunter.` }),
+    h('h2', {}, 'Neueste geprüfte Aussagen je Fraktion', h('small', { class: 'h-count', text: ` (${fmt(unconfirmedTotal(A))} davon unbestätigt)` })),
+    h('p', { class: 'sub', text: `Aus den jeweils drei neuesten Debattenreden jeder Fraktion. Ein Sprachmodell (${A.model}) hat jede Behauptung mit Websuche recherchiert. Gezeigt werden Aussagen, deren Beleg die automatische Prüfung im Quelltext wiedergefunden hat, deren geprüfte Konfidenz mindestens ${A.gate} % beträgt und bei denen ein zweiter Modelldurchlauf bestätigt hat, dass die geprüfte Aussage wirklich das wiedergibt, was in der Rede behauptet wurde (keine Fragen, keine fremden Zitate, keine hinzugedichteten Details) – dieselben Regeln für alle Fraktionen. Alle übrigen stehen darunter. Hat ein Mensch eine Aussage geprüft, steht „Von Menschen geprüft“ am Urteil und gilt sein Urteil; alle anderen tragen das Etikett „Unbestätigt – KI-Vorschlag“.` }),
     h('details', { class: 'box explainer' }, h('summary', {}, h('b', { text: 'Wie entsteht die Konfidenz?' })),
       h('ul', {},
         h('li', { text: 'Modell: die Selbsteinschätzung des Sprachmodells am Ende seiner Recherche.' }),
@@ -160,7 +176,7 @@ function alphaSection(A) {
       const shown = p.claims.filter((c) => c.shown), rest = p.claims.filter((c) => !c.shown);
       return h('div', { class: 'alpha-party' },
         h('h3', {}, h('i', { class: 'dot', style: { background: color(p.party) } }), short(p.party),
-          h('small', { text: ` ${p.checked} geprüft · ${p.shown} über der Schwelle` })),
+          h('small', { text: ` ${p.checked} geprüft · ${p.shown} gezeigt` + (p.unconfirmed ? ` (${p.unconfirmed} unbestätigt)` : '') })),
         shown.length ? h('div', { class: 'claims' }, shown.slice(0, SHOWN).map((c) => alphaCard(c, false))) : h('p', { class: 'note', text: 'Keine Aussage über der Schwelle.' }),
         (shown.length > SHOWN || rest.length) ? h('details', { class: 'more-claims' },
           h('summary', { text: `Weitere ${shown.length - Math.min(SHOWN, shown.length) + rest.length} Aussagen (davon ${rest.length} unter der Schwelle oder nicht prüfbar)` }),
@@ -237,13 +253,13 @@ export async function pageFactcheck(v, load) {
   try { A = await load('factcheck_alpha.json'); } catch { A = null; }
   const banner = A
     ? h('div', { class: 'preview-banner', role: 'note' }, h('b', { text: 'Alpha. ' }),
-      'Die Urteile unten hat ein Sprachmodell mit Websuche vorgeschlagen und eine automatische Belegprüfung begrenzt. Von Menschen bestätigt ist noch keines. Maßgeblich sind immer die verlinkten Quellen und das Plenarprotokoll.')
+      `Die Urteile unten hat ein Sprachmodell mit Websuche vorgeschlagen und eine automatische Belegprüfung begrenzt. ${humanTotal(A) ? `${fmt(humanTotal(A))} Aussagen hat bereits ein Mensch geprüft („Von Menschen geprüft“); alle anderen sind` : 'Von Menschen bestätigt ist noch keines; alle sind'} als „Unbestätigt – KI-Vorschlag“ gekennzeichnet. Maßgeblich sind immer die verlinkten Quellen und das Plenarprotokoll.`)
     : h('div', { class: 'preview-banner', role: 'note' },
       h('b', { text: 'Vorschau mit Pilotdaten. ' }),
       'Noch sind nur wenige Reden ausgewertet und keine Aussage von Menschen geprüft: Alle Behauptungen aus echten Reden sind ungeprüft; Urteile erscheinen bisher nur in fiktiven Beispielen.');
   const aiNote = (model) => h('div', { class: 'ai-note', role: 'note' },
     h('b', { text: 'KI-Hinweis: ' }),
-    `Welche Aussagen einer Rede als prüfbare Tatsachenbehauptungen gelten, entscheidet ein Sprachmodell (${model}) automatisch. Es übersieht Behauptungen, hält manche Wertungen für Tatsachen und kann Aussagen beim Zusammenfassen verkürzen – maßgeblich ist immer das wörtliche Zitat im Plenarprotokoll. Die Urteile „Bestätigt“, „Ungenau“ und „Widerlegt“ sind in dieser Alpha-Phase Vorschläge eines Sprachmodells mit Websuche und noch nicht von Menschen bestätigt; Sprachmodelle irren sich, auch bei hoher Konfidenz.`);
+    `Welche Aussagen einer Rede als prüfbare Tatsachenbehauptungen gelten, entscheidet ein Sprachmodell (${model}) automatisch. Es übersieht Behauptungen, hält manche Wertungen für Tatsachen und kann Aussagen beim Zusammenfassen verkürzen – maßgeblich ist immer das wörtliche Zitat im Plenarprotokoll. Die Urteile „Bestätigt“, „Ungenau“ und „Widerlegt“ sind in dieser Alpha-Phase Vorschläge eines Sprachmodells mit Websuche und, soweit nicht ausdrücklich als „Von Menschen geprüft“ gekennzeichnet, noch nicht von Menschen bestätigt; Sprachmodelle irren sich, auch bei hoher Konfidenz.`);
   const intro = [banner,
     h('h1', { text: 'Faktencheck' }),
     h('p', { class: 'lede', text: 'Wie viele überprüfbare Tatsachenbehauptungen enthalten die Reden der Fraktionen – und welche davon halten einer Prüfung stand? Hier gibt es keine „Ehrlichkeits-Rangliste“: Gezeigt werden die Faktendichte und einzelne, von Menschen geprüfte Aussagen mit Quellen.' })];

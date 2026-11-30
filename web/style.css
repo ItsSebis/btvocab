@@ -307,5 +307,14 @@ dl dd { margin: 2px 0 0; color: var(--ink-2); }
 .claim.compact blockquote { font-size: 14.5px; }
 .more-claims { margin-top: 10px; }
 .more-claims summary { cursor: pointer; color: var(--ink-2); font-size: 14px; }
+.status.human { background: var(--accent); color: var(--surface); }
+.status.unconf { background: transparent; color: #7a4b00; border: 1.5px dashed #c77700; }
+:root[data-theme="dark"] .status.unconf { color: #f2c46d; border-color: #c98a1a; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .status.unconf { color: #f2c46d; border-color: #c98a1a; } }
+.claim.unreviewed { border-left: 3px dashed #c77700; }
+.claim.reviewed { border-left: 3px solid var(--accent); }
+.ai-was { border: 1px dashed var(--grid); border-radius: var(--radius); padding: 8px 12px; margin: 6px 0; }
+.ai-was p { margin: 0 0 4px; }
+.h-count { font-size: 15px; font-weight: 400; color: var(--ink-2); }
 
 .claim-warn { margin: .4rem 0; padding: .4rem .6rem; border-left: 3px solid var(--warn, #c77700); background: color-mix(in srgb, var(--warn, #c77700) 10%, transparent); font-size: .92em; }

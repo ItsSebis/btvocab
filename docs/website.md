@@ -86,6 +86,17 @@ dark `#efefef`/`#9c9c9c`; grid light `#e7e7e7`, dark `#303030`.
   Show groups with `speakers >= 5` by default (toggle to show all, flagged "sehr unsicher").
 - `words.json`: `{fields:["word","zeta","count_party","count_rest"], wps:{"<wp>":{"<party>":{tokens, over:[[word,zeta,cp,cr],…40], under:[…]}}}}`
 - `interactions.json`: `{fields:["from","to","whole","partial"], wps:{"<wp>":{speeches:{party:n}, cells:{<kind>:[[from,to,whole,partial],…]}}}, unclassified_share}`
+- `factcheck_alpha.json` (`btvocab claims alpha`; page `#/faktencheck`):
+  `{model, extract_model, check_version, gate, generated, shown, unconfirmed, parties:[{party, checked, shown, unconfirmed, claims:[C]}], iterations:[…]}`
+  with `C = {key, speech, speaker, party, date, wp, session, top, bloc, q, c, t, verdict, value, sources, note, confidence, confidence_reason, rubric, audited, evidence, shown, checked_at, faith, human, review, ai_suggestion}`.
+  Human reviews (`claim_review`, written by the admin page) are merged by `claims alpha` for the matching claim key, check model and check version:
+  - `review.state`: `unconfirmed` (no review, or only "skip") | `confirmed` | `corrected` | `not_checkable`; `review.reviewed_at`, `review.source_url` (human source, `corrected` only).
+  - `human`: true for `confirmed`, `corrected`, `not_checkable`. `verdict` and `note` are the final ones: `confirmed` keeps the AI verdict; `corrected` has the human verdict and note;
+    `not_checkable` has verdict "nicht prüfbar". Page: badge "Von Menschen geprüft" next to the verdict.
+  - `ai_suggestion` (`corrected` and `not_checkable` only): `{verdict, value, note, confidence, audited}` of the AI, shown underneath as "KI-Vorschlag war: …".
+  - `shown`: `confirmed` and `corrected` claims always (a human replaces the automatic gates); `unconfirmed` claims only if they pass the gate (faithfulness, audited confidence >= `gate`, evidence, verdict other than "nicht prüfbar"); `not_checkable` never.
+  - Claims with review `bad_extraction` are not exported at all.
+  - Every `shown` claim with `human == false` carries the label "Unbestätigt – KI-Vorschlag" (distinct dashed style); the section heading shows `unconfirmed` as "(n davon unbestätigt)".
 - CSV downloads: `summary.csv`, `summary_mps.csv`, `distinctive_words.csv`, `interactions.csv`.
 
 New Wahlperioden (e.g. WP 1–17 later) appear automatically; never hardcode WP lists or parties
@@ -99,3 +110,18 @@ no auth; the Host header must be `127.0.0.1:<port>` / `localhost:<port>` and POS
 `Content-Type: application/json`. From another machine: `ssh -L 8787:127.0.0.1:8787 host`, then open
 `http://localhost:8787/`. Sources: `web/admin/` (embedded with `include_str!`, plus `lib.js`, `theme.js`,
 `style.css` of the site); API: `GET /api/status`, `GET|POST /api/config`, `POST /api/requeue`, `POST /api/request`.
+
+Review view (`#/review`, M8): one card at a time (quote with two sentences of context before and after, speaker, date,
+Plenarprotokoll link, extracted claim and faithfulness verdict, AI verdict with value, note and model / rubric / audited
+confidence, sources with tier, read mode, evidence quote and audit ticks), a list of the loaded page on the left (collapsed
+on phones), filters and four sort orders. Keys: `b` bestätigen, `k` korrigieren (form: verdict, required note, optional
+source URL; Enter saves, Esc cancels), `e` Extraktion falsch, `n` nicht prüfbar, `s` überspringen, `j` / `→` next,
+`p` / `←` previous (the spec's "k = previous" collides with Korrigieren). Keys do nothing while typing in a form field.
+API: `GET /api/review?sort=audited|model|date|risk&order=asc|desc&party=&wp=&bloc=Regierung|Opposition&verdict=&faith=passed|failed&source=new|sample|manual&shown=yes|no&reviewed=no|yes|skipped|all&limit=50&offset=0`
+→ `{total, offset, limit, cards:[…]}` (default: unreviewed checked claims of the configured pipeline, audited confidence ascending;
+`risk` = "widerlegt" first, then audited confidence descending; `shown` = would be on the public page); `POST /api/review/<claim_key>`
+(key percent-encoded: `#` → `%23`, `:` → `%3A`) with `{"action": "confirm|correct|bad_extraction|not_checkable|skip", "verdict"?, "note"?, "source_url"?}`
+(`correct` needs one of the four verdicts and a note; `source_url` must be http(s)) → the saved `claim_review` row, with a snapshot of the AI verdict and
+audited confidence at review time. `GET /api/status` has `review`: AI-vs-human agreement per audited-confidence bucket (0–39, 40–59, 60–79, 80–100),
+overall and per AI verdict: `{n, agree (confirm), disagree (correct), bad_extraction, not_checkable, rate = agree / (agree + disagree)}`; skips are not counted.
+Reviews reach the public site with the next `claims alpha` + site build.

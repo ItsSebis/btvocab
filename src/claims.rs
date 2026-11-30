@@ -1059,6 +1059,7 @@ pub fn claim_keys(conn: &Connection, ref_model: &str, ref_variant: &str, set: &[
 /// and a verdict other than "nicht prüfbar", and a passed faithfulness check) — the same rule for every party.
 pub fn alpha_json(conn: &Connection, cli_model: &str, ref_model: &str, ref_variant: &str, set: &[PilotSpeech], version: i64, gate: i64) -> Result<Value> {
     let mname = format!("claude-cli/{cli_model}");
+    crate::review::ensure_table(conn)?;
     let mut parties: std::collections::BTreeMap<String, Vec<Value>> = Default::default();
     for sp in set {
         let reply: Option<String> = conn
@@ -1087,12 +1088,32 @@ pub fn alpha_json(conn: &Connection, cli_model: &str, ref_model: &str, ref_varia
                     },
                 )
                 .optional()?;
-            let Some((verdict, value, sources, note, conf, reason, rubric, audited, evidence, checked_at)) = row else { continue };
+            let Some((ai_verdict, value, sources, ai_note, conf, reason, rubric, audited, evidence, checked_at)) = row else { continue };
+            // Human review (admin page, claim_review): bad extractions are never shown; a correction
+            // replaces the verdict and keeps the AI suggestion; a confirmation keeps the AI verdict.
+            let rev = crate::review::for_alpha(conn, &key, &mname, version);
+            let action = rev.as_ref().and_then(|r| r["action"].as_str()).unwrap_or("").to_string();
+            if action == "bad_extraction" {
+                continue;
+            }
+            let rtext = |f: &str| rev.as_ref().and_then(|r| r[f].as_str()).map(str::to_string);
+            let (state, verdict, note) = match action.as_str() {
+                "confirm" => ("confirmed", ai_verdict.clone(), ai_note.clone()),
+                "correct" => ("corrected", rtext("verdict").unwrap_or_else(|| ai_verdict.clone()), rtext("note")),
+                "not_checkable" => ("not_checkable", "nicht prüfbar".to_string(), rtext("note").or_else(|| ai_note.clone())),
+                _ => ("unconfirmed", ai_verdict.clone(), ai_note.clone()),
+            };
+            let human = state != "unconfirmed";
             // Shown only if the extracted claim faithfully states something the speaker asserted
             // (faithfulness check) — otherwise the verdict would be about the extractor's words.
+            // A human confirmation or correction replaces the automatic gates.
             let fa = faith(conn, &key, ref_model, ref_variant);
             let faithful = matches!(&fa, Some((true, f, _, _)) if f == "ja");
-            let shown = verdict != "nicht prüfbar" && evidence && audited >= gate && faithful;
+            let gate_ok = ai_verdict != "nicht prüfbar" && evidence && audited >= gate && faithful;
+            let shown = matches!(state, "confirmed" | "corrected") || (state == "unconfirmed" && gate_ok);
+            let ai_suggestion = matches!(state, "corrected" | "not_checkable").then(|| {
+                json!({"verdict": ai_verdict, "value": value, "note": ai_note, "confidence": conf, "audited": audited})
+            });
             parties.entry(sp.party.clone()).or_default().push(json!({
                 "key": key, "speech": sp.id, "speaker": sp.speaker, "party": sp.party, "date": sp.date, "wp": sp.wahlperiode,
                 "session": sp.session, "top": sp.top_title, "bloc": crate::interactions::bloc_on(&sp.party, &sp.date),
@@ -1100,6 +1121,8 @@ pub fn alpha_json(conn: &Connection, cli_model: &str, ref_model: &str, ref_varia
                 "verdict": verdict, "value": value, "sources": serde_json::from_str::<Value>(&sources).unwrap_or(Value::Null),
                 "note": note, "confidence": conf, "confidence_reason": reason, "rubric": rubric, "audited": audited,
                 "evidence": evidence, "shown": shown, "checked_at": checked_at,
+                "human": human, "review": {"state": state, "reviewed_at": rtext("reviewed_at"), "source_url": rtext("source_url")},
+                "ai_suggestion": ai_suggestion,
                 "faith": fa.map(|(a, f, r, c)| json!({"asserted": a, "faithful": f, "reason": r, "corrected": c})),
             }));
         }
@@ -1109,10 +1132,13 @@ pub fn alpha_json(conn: &Connection, cli_model: &str, ref_model: &str, ref_varia
         items.sort_by(|a, b| b["date"].as_str().cmp(&a["date"].as_str()).then(b["audited"].as_i64().cmp(&a["audited"].as_i64())));
         let n = items.len();
         let shown = items.iter().filter(|i| i["shown"] == true).count();
-        out.push(json!({"party": party, "checked": n, "shown": shown, "claims": items}));
+        let unconfirmed = items.iter().filter(|i| i["shown"] == true && i["human"] == false).count();
+        out.push(json!({"party": party, "checked": n, "shown": shown, "unconfirmed": unconfirmed, "claims": items}));
     }
+    let tot = |f: &str| out.iter().map(|p| p[f].as_i64().unwrap_or(0)).sum::<i64>();
+    let (shown, unconfirmed) = (tot("shown"), tot("unconfirmed"));
     Ok(json!({
-        "model": mname, "extract_model": format!("{ref_model} ({ref_variant})"), "check_version": version, "gate": gate,
+        "shown": shown, "unconfirmed": unconfirmed, "model": mname, "extract_model": format!("{ref_model} ({ref_variant})"), "check_version": version, "gate": gate,
         "generated": crate::fetch::now_iso(), "parties": out,
     }))
 }

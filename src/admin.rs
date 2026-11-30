@@ -12,10 +12,11 @@ use anyhow::{Result, bail};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
-use crate::{db, nightly, nightrun};
+use crate::{db, nightly, nightrun, review};
 
 const INDEX_HTML: &str = include_str!("../web/admin/index.html");
 const ADMIN_JS: &str = include_str!("../web/admin/admin.js");
+const REVIEW_JS: &str = include_str!("../web/admin/review.js");
 const LIB_JS: &str = include_str!("../web/lib.js");
 const THEME_JS: &str = include_str!("../web/theme.js");
 const STYLE_CSS: &str = include_str!("../web/style.css");
@@ -63,6 +64,7 @@ pub fn handle(req: &Req, port: u16, open: &dyn Fn() -> Result<Connection>) -> Re
         match path {
             "/" | "/index.html" => return stat("text/html; charset=utf-8", INDEX_HTML),
             "/admin.js" => return stat("text/javascript; charset=utf-8", ADMIN_JS),
+            "/review.js" => return stat("text/javascript; charset=utf-8", REVIEW_JS),
             "/lib.js" => return stat("text/javascript; charset=utf-8", LIB_JS),
             "/theme.js" => return stat("text/javascript; charset=utf-8", THEME_JS),
             "/style.css" => return stat("text/css; charset=utf-8", STYLE_CSS),
@@ -86,6 +88,11 @@ pub fn handle(req: &Req, port: u16, open: &dyn Fn() -> Result<Connection>) -> Re
             Ok(c) => json_resp(200, nightly::config_json(&c)),
             Err(e) => err_resp(500, format!("{e:#}")),
         },
+        ("GET", "/api/review") => match nightly::Config::load(&conn).and_then(|c| review::list(&conn, &c, &review::query_map(req.url))) {
+            Ok(v) => json_resp(200, v),
+            Err(e) => err_resp(400, format!("{e:#}")),
+        },
+        ("POST", p) if p.starts_with("/api/review/") => post_review(&conn, &review::percent_decode(&p["/api/review/".len()..]), req.body),
         ("POST", "/api/config") => post_config(&conn, req.body),
         ("POST", "/api/requeue") => post_requeue(&conn, req.body),
         ("POST", "/api/request") => post_request(&conn, req.body),
@@ -143,6 +150,21 @@ fn post_config(conn: &Connection, body: &str) -> Resp {
             let _ = conn.execute_batch("ROLLBACK");
             err_resp(400, format!("{e:#}"))
         }
+    }
+}
+
+fn post_review(conn: &Connection, key: &str, body: &str) -> Resp {
+    let v = match parse_body(body) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let cfg = match nightly::Config::load(conn) {
+        Ok(c) => c,
+        Err(e) => return err_resp(500, format!("{e:#}")),
+    };
+    match review::save(conn, &cfg, key, &v) {
+        Ok(row) => json_resp(200, row),
+        Err((code, msg)) => err_resp(code, msg),
     }
 }
 
@@ -435,6 +457,7 @@ pub fn status_full(conn: &Connection) -> Result<Value> {
         "failed": base["failed"],
         "eta": eta,
         "quality": quality,
+        "review": review::agreement(conn, &cfg)?,
         "pauses": pauses,
         "versions": nightly::config_json(&cfg)["versions"],
     }))
@@ -577,6 +600,59 @@ mod tests {
         assert_eq!(handle(&req("POST", "/api/config", Some("application/json; charset=utf-8"), r#"{"budget":1}"#), 8787, &open).0, 200);
         assert_eq!(handle(&req("GET", "/nothing", None, ""), 8787, &open).0, 404);
         assert_eq!(handle(&req("DELETE", "/api/status", None, ""), 8787, &open).0, 405);
+    }
+
+    #[test]
+    fn review_api_decodes_key_and_validates() {
+        let c = mem();
+        c.execute(
+            "INSERT INTO claim_check(claim_key, model, version, verdict, sources, confidence, created_at) VALUES ('xml:ID1#0', 'claude-cli/haiku', 5, 'widerlegt', '[]', 80, 'x')",
+            [],
+        )
+        .unwrap();
+        let cfg = nightly::Config::load(&c).unwrap();
+        let r = post_review(&c, &review::percent_decode("xml%3AID1%230"), r#"{"action": "correct", "verdict": "ungenau"}"#);
+        assert_eq!(r.0, 400, "{}", r.2); // note missing
+        let r = post_review(&c, &review::percent_decode("xml%3AID1%230"), r#"{"action": "correct", "verdict": "falsch", "note": "n"}"#);
+        assert_eq!(r.0, 400);
+        let r = post_review(&c, &review::percent_decode("xml%3AID1%230"), r#"{"action": "correct", "verdict": "ungenau", "note": "n"}"#);
+        assert_eq!(r.0, 200, "{}", r.2);
+        assert!(r.2.contains("\"claim_key\":\"xml:ID1#0\""));
+        assert!(r.2.contains("\"ai_verdict\":\"widerlegt\""));
+        assert_eq!(post_review(&c, "xml:nope#0", r#"{"action": "confirm"}"#).0, 404);
+        assert_eq!(post_review(&c, "xml:ID1#0", "{").0, 400);
+        assert_eq!(review::agreement(&c, &cfg).unwrap()["overall"]["disagree"], 1);
+        assert_eq!(status_full(&c).unwrap()["review"]["overall"]["n"], 1);
+    }
+
+    #[test]
+    fn review_routes_through_handle() {
+        let dir = std::env::temp_dir().join(format!("btvocab-admin-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.sqlite");
+        let _ = std::fs::remove_file(&path);
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(crate::db::SCHEMA).unwrap();
+            nightrun::ensure_tables(&c).unwrap();
+            c.execute(
+                "INSERT INTO claim_check(claim_key, model, version, verdict, sources, confidence, created_at) VALUES ('xml:ID1#0', 'claude-cli/haiku', 5, 'widerlegt', '[]', 80, 'x')",
+                [],
+            )
+            .unwrap();
+        }
+        let open = || -> Result<Connection> { Ok(Connection::open(&path)?) };
+        let cj = Some("application/json");
+        let r = handle(&req("POST", "/api/review/xml%3AID1%230", cj, r#"{"action": "confirm"}"#), 8787, &open);
+        assert_eq!(r.0, 200, "{}", r.2);
+        assert!(r.2.contains("xml:ID1#0"));
+        assert_eq!(handle(&req("POST", "/api/review/xml%3AID1%230", None, r#"{"action": "confirm"}"#), 8787, &open).0, 415);
+        let r = handle(&req("GET", "/api/review?reviewed=all&sort=risk", None, ""), 8787, &open);
+        assert_eq!(r.0, 200, "{}", r.2);
+        let v: Value = serde_json::from_str(&r.2).unwrap();
+        assert_eq!(v["total"], 0); // no speech row: not a card of the current pipeline
+        assert_eq!(handle(&req("GET", "/api/review?sort=nope", None, ""), 8787, &open).0, 400);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

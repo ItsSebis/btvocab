@@ -34,6 +34,10 @@ CREATE TABLE IF NOT EXISTS claim_audit (
     PRIMARY KEY (claim_key, model, version)
 ) WITHOUT ROWID;";
 
+pub fn ensure_tables(conn: &Connection) -> Result<()> {
+    Ok(conn.execute_batch(SCHEMA)?)
+}
+
 const MAX_PAGE: u64 = 8 << 20;
 
 /// Fetch a URL once (cached). Returns (status, kind, normalised text).
@@ -149,7 +153,7 @@ pub fn numbers(s: &str) -> Vec<String> {
 }
 
 /// Number present as a whole token in normalised text.
-fn has_number(text: &str, num: &str) -> bool {
+pub(crate) fn has_number(text: &str, num: &str) -> bool {
     let mut start = 0;
     while let Some(p) = text[start..].find(num) {
         let a = start + p;
@@ -166,7 +170,7 @@ fn has_number(text: &str, num: &str) -> bool {
     false
 }
 
-fn quote_found(page: &str, quote: &str) -> bool {
+pub(crate) fn quote_found(page: &str, quote: &str) -> bool {
     let q = normalise(quote);
     if q.len() < 12 {
         return false;
@@ -217,7 +221,7 @@ pub fn rubric(res: &Value) -> Option<i64> {
 }
 
 /// Year (and full date if given) of a "published" string.
-fn pub_date(s: &str) -> Option<String> {
+pub(crate) fn pub_date(s: &str) -> Option<String> {
     let d: String = s.chars().filter(|c| c.is_ascii_digit() || *c == '-').collect();
     if d.len() >= 10 && d.as_bytes()[4] == b'-' {
         return Some(d[..10].to_string());

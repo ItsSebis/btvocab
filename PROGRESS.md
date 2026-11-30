@@ -105,6 +105,7 @@ Plan: see PLAN.md. Data notes: docs/zenodo-cpp-bt.md.
 - [ ] Next: prompt v2 + 30 hand-labelled speeches → choose backend (Gemini none vs Haiku batch5), then full WP 18–21 extraction (resumable, daily slices if via subscription).
 
 - M7 done (2026-11-30): `btvocab admin` local admin page (src/admin.rs, web/admin/): progress, nights, queue, quality, config form, manual requests. Review view = M8.
+- M8 done (2026-11-30): admin `#/review` (src/review.rs, web/admin/review.js: cards with speech context, 4 sorts + filters, keys b/k/e/n/s, j/p), `claim_review` table, AI-vs-human agreement in the quality panel; `claims alpha` merges reviews (Von Menschen geprüft / Unbestätigt – KI-Vorschlag, corrections keep the AI suggestion, bad_extraction hidden); web/factcheck.js renders them. Contract in docs/website.md.
 
 ## Next
 - [ ] Historical WP 1–17: implement docs/historical.md plan (oldtext.rs segmenter, validate on WP 18 archive text vs WP 18 XML)

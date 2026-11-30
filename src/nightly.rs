@@ -82,6 +82,7 @@ pub fn ensure_tables(conn: &Connection) -> Result<()> {
     conn.execute_batch(crate::claims::FAITH_TABLE)?;
     conn.execute_batch(crate::claims::CHECK_TABLE)?;
     conn.execute_batch(DDL)?;
+    conn.execute_batch(crate::review::REVIEW_TABLE)?;
     Ok(())
 }
 

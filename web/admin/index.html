@@ -52,6 +52,66 @@ td.err { max-width: 36ch; word-break: break-word; font-size: 13px; color: var(--
 .stack i { display: block; height: 100%; }
 .nowrap { white-space: nowrap; }
 h2 { margin-top: 36px; }
+kbd { font: 600 12px ui-monospace, monospace; border: 1px solid var(--ink-2); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; margin-left: 6px; color: var(--ink-2); background: var(--surface); }
+button.primary kbd { color: var(--surface); border-color: var(--surface); background: transparent; }
+.rv-filters { display: grid; grid-template-columns: repeat(auto-fill, minmax(165px, 1fr)); gap: 8px 12px; margin: 10px 0; }
+.rv-filters label { font-size: 12.5px; color: var(--ink-2); }
+.rv-filters select { display: block; width: 100%; margin-top: 2px; font: inherit; font-size: 14px; color: var(--ink); background: var(--surface); border: 1px solid var(--grid); border-radius: 6px; padding: 4px 6px; }
+.rv-fold { margin: 6px 0 10px; }
+.rv-fold > summary { cursor: pointer; font-weight: 600; font-size: 14px; }
+.rv-help { font-size: 13.5px; color: var(--ink-2); margin: 6px 0 14px; }
+.rv-help kbd { margin: 0 1px; }
+.rv-grid { display: grid; gap: 14px; grid-template-columns: 1fr; align-items: start; }
+@media (min-width: 900px) { .rv-grid { grid-template-columns: 270px minmax(0, 1fr); } }
+.rv-side { border: 1px solid var(--grid); border-radius: var(--radius); padding: 8px 10px; min-width: 0; }
+@media (min-width: 900px) { .rv-side { position: sticky; top: 8px; max-height: calc(100vh - 24px); overflow: auto; } }
+.rv-side summary { cursor: pointer; font-weight: 600; font-size: 14px; }
+.rv-side ol { list-style: none; margin: 0 0 8px; padding: 0; }
+.rv-item { display: flex; align-items: center; gap: 6px; width: 100%; text-align: left; border: 1px solid transparent; border-radius: 6px; padding: 4px 6px; margin: 1px 0; background: transparent; font-size: 13px; }
+.rv-item.cur { background: var(--surface-alt); border-color: var(--ink-2); }
+.rv-item.done { opacity: .6; }
+.rv-item .n { color: var(--ink-2); min-width: 22px; text-align: right; font-variant-numeric: tabular-nums; }
+.rv-item .who { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rv-item .aud { color: var(--ink-2); font-variant-numeric: tabular-nums; min-width: 20px; text-align: right; }
+.rv-item .status { padding: 0 6px; }
+.rv-item .dot { width: 9px; height: 9px; }
+.rv-card { min-width: 0; border: 1px solid var(--grid); border-radius: var(--radius); padding: 14px 16px 0; }
+.rv-pos { font-size: 13px; color: var(--ink-2); margin-bottom: 6px; }
+.rv-article h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--ink-2); margin: 18px 0 6px; font-weight: 600; }
+.rv-meta { font-size: 14.5px; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; }
+.rv-meta .tier { margin-left: 6px; }
+.rv-meta .ctype { flex-basis: 100%; }
+.rv-article blockquote.ctx { margin: 0; padding: 10px 14px; border-left: 3px solid var(--grid); background: var(--surface-alt); border-radius: 0 6px 6px 0; font-size: 15.5px; line-height: 1.55; color: var(--ink-2); overflow-wrap: anywhere; }
+.rv-article blockquote.ctx mark { background: #ffe58a; color: #191919; padding: 1px 2px; border-radius: 3px; font-weight: 500; }
+:root[data-theme="dark"] .rv-article blockquote.ctx mark { background: #7a6200; color: #fff; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .rv-article blockquote.ctx mark { background: #7a6200; color: #fff; } }
+.warn-line { color: var(--pc-spd); font-size: 14px; margin: 0 0 6px; }
+.claim-text { font-size: 16.5px; font-weight: 550; margin: 0 0 4px; }
+.faith { font-size: 14px; margin: 6px 0; padding: 6px 10px; border-left: 3px solid var(--grid); }
+.faith.ok { border-color: #2e9d4f; } .faith.bad { border-color: #c77700; background: var(--surface-alt); }
+.rv-ai p { margin: 6px 0; font-size: 14.5px; }
+.rv-srcs { list-style: none; padding: 0; margin: 0; }
+.rv-src { border-top: 1px solid var(--grid); padding: 8px 0; font-size: 14px; overflow-wrap: anywhere; }
+.rv-src .ev { margin: 4px 0; padding-left: 10px; border-left: 2px solid var(--grid); color: var(--ink-2); font-size: 13.5px; }
+.rv-src .ev.none { font-style: italic; }
+.ticks { display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 13px; }
+.tk.ok { color: #2e7d46; } .tk.bad { color: var(--pc-spd); } .tk.unk { color: var(--ink-2); }
+:root[data-theme="dark"] .tk.ok { color: #7fd199; } :root[data-theme="dark"] .tk.bad { color: #f08a93; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .tk.ok { color: #7fd199; } :root:not([data-theme="light"]) .tk.bad { color: #f08a93; } }
+.rv-done { border: 1px solid var(--accent); border-radius: 6px; padding: 8px 12px; margin: 10px 0; font-size: 14px; }
+.rv-actions { position: sticky; bottom: 0; background: var(--surface); border-top: 1px solid var(--grid); margin: 16px -16px 0; padding: 10px 16px; }
+.rv-btns { display: flex; flex-wrap: wrap; gap: 6px; }
+.rv-correct { margin: 12px 0; padding: 10px 12px; border: 1px solid var(--accent); border-radius: 6px; }
+.rv-corr-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.rv-corr-row label { font-size: 12.5px; color: var(--ink-2); }
+.rv-corr-row label.grow { flex: 1 1 240px; }
+.rv-corr-row select, .rv-corr-row input { display: block; margin-top: 2px; font: inherit; font-size: 14.5px; }
+.rv-correct textarea { max-width: none; font-family: inherit; font-size: 14.5px; }
+.rv-corr-btns { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 6px; }
+.toast { position: fixed; left: 50%; bottom: 76px; transform: translateX(-50%); background: var(--ink); color: var(--surface); padding: 8px 16px; border-radius: 999px; font-size: 14px; z-index: 20; max-width: 90vw; box-shadow: 0 2px 10px rgba(0,0,0,.25); }
+.toast.bad { background: #a8102a; color: #fff; }
+.toast[hidden] { display: none; }
+@media (max-width: 600px) { .rv-card { padding: 12px 12px 0; } .rv-actions { margin: 14px -12px 0; padding: 8px 12px; } .rv-btns button { flex: 1 1 auto; } }
 </style>
 <script src="theme.js"></script>
 <script type="module" src="admin.js"></script>
@@ -63,7 +123,7 @@ h2 { margin-top: 36px; }
     <nav aria-label="Hauptnavigation">
       <ul>
         <li><a href="#/" aria-current="page">Fortschritt</a></li>
-        <li><a href="#/review" class="disabled" aria-disabled="true" tabindex="-1">Review (bald)</a></li>
+        <li><a href="#/review">Review</a></li>
       </ul>
     </nav>
     <button class="theme-btn" id="theme-btn" type="button" aria-label="Dunkles Farbschema einschalten">

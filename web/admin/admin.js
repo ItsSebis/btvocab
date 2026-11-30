@@ -1,11 +1,14 @@
 // Admin page: progress view (#/). Data: GET /api/status; writes: POST /api/config|requeue|request.
 import { h, s, put, fmt, pct, bindTip, tipHead, tipRow, tipNote } from './lib.js';
+import { mountReview } from './review.js';
 
 const TZ = 'Europe/Berlin';
 const view = document.getElementById('view');
 let state = null;
 let formDirty = false;
 let nodes = null;
+let active = 'progress';
+let unmountReview = null;
 
 /* ---------- helpers ---------- */
 const parse = (iso) => { const d = new Date(iso); return isNaN(d) ? null : d; };
@@ -76,7 +79,28 @@ function progressSection(st) {
     stage('Treue-Prüfung (Redenzahl mit Urteil)', v.faith, P.map((w) => bar('WP ' + w.wp, w.faith_done, w.faith_total, w.faith_total === 0 ? 'noch keine Reden in der Warteschlange' : null))),
     stage('Faktenprüfung – Stichprobe', v.check, P.map((w) => bar('WP ' + w.wp, w.checked_sample, w.sample_target,
       `+ ${fmt(w.checked_new)} neue, ${fmt(w.checked_manual)} manuell geprüfte Aussagen`))),
-    h('div', {}, h('h3', {}, 'Von Menschen geprüft'), h('p', { class: 'note', text: 'Kommt mit der Review-Ansicht (M8).' })));
+    humanBox(st));
+}
+
+function humanBox(st) {
+  const r = st.review, o = r.overall;
+  return h('div', {}, h('h3', {}, 'Von Menschen geprüft'),
+    bar('Geprüft', o.n, r.checked, `${fmt(r.skipped)} übersprungen · ${fmt(o.agree)} bestätigt, ${fmt(o.disagree)} korrigiert, ${fmt(o.bad_extraction)} Extraktion falsch, ${fmt(o.not_checkable)} nicht prüfbar`),
+    h('p', {}, h('a', { href: '#/review', text: 'Zur Review-Ansicht →' })));
+}
+
+function agreementSection(st) {
+  const r = st.review;
+  if (r.overall.n === 0) return h('p', { class: 'note', text: 'Noch keine Reviews. Die Übereinstimmung von KI und Mensch je Vertrauensstufe erscheint nach den ersten Entscheidungen in der Review-Ansicht.' });
+  const row = (x) => [x.label, fmt(x.n), fmt(x.agree), fmt(x.disagree), fmt(x.bad_extraction), fmt(x.not_checkable), x.rate == null ? '–' : pct(x.rate, 0)];
+  const tbl = (cap, first, rows) => h('div', { class: 'tscroll' }, h('table', {},
+    h('caption', { text: cap }),
+    h('thead', {}, h('tr', {}, [first, 'Reviews', 'bestätigt', 'korrigiert', 'Extraktion falsch', 'nicht prüfbar', 'Übereinstimmung'].map((c, i) => h('th', { scope: 'col', class: i ? 'r' : null, text: c })))),
+    h('tbody', {}, rows.map((x) => h('tr', {}, row(x).map((v, i) => h(i ? 'td' : 'th', { class: i ? 'r' : null, scope: i ? null : 'row', text: v })))))));
+  return h('div', {}, h('h3', {}, 'KI vs. Mensch'),
+    tbl('Nach geprüfter Konfidenz der KI (Übersprungene zählen nicht; Übereinstimmung = bestätigt ÷ (bestätigt + korrigiert))', 'Geprüfte Konfidenz', [...r.buckets, r.overall]),
+    h('div', { class: 'after-chart' }),
+    tbl('Nach KI-Urteil', 'KI-Urteil', r.verdicts));
 }
 
 function etaSection(st) {
@@ -170,7 +194,7 @@ function qualitySection(st) {
   return h('div', {},
     h('div', { class: 'tiles' }, tiles.map((t) => h('div', { class: 'tile' }, h('div', { class: 'lab', text: t[0] }), h('div', { class: 'val', text: t[1] }), h('div', { class: 'lab', text: t[2] })))),
     h('h3', {}, 'Urteilsmix', h('span', { class: 'ver', text: `${q.check_model} v${q.check_version}` })), mix,
-    h('p', { class: 'note', text: 'KI-vs-Mensch-Übereinstimmung je Vertrauensstufe folgt mit der Review-Ansicht.' }));
+    agreementSection(st));
 }
 
 function pauseSection(st) {
@@ -292,10 +316,11 @@ async function act(path, body, okText) {
 
 let busy = false;
 async function refresh() {
-  if (busy) return;
+  if (busy || active !== 'progress') return;
   busy = true;
   try {
     const st = await api('/api/status');
+    if (active !== 'progress') return;
     if (!nodes) build();
     render(st);
   } catch (e) {
@@ -319,8 +344,23 @@ function initTheme() {
   sync();
 }
 
+function route() {
+  const review = location.hash.startsWith('#/review');
+  const next = review ? 'review' : 'progress';
+  if (unmountReview) { unmountReview(); unmountReview = null; }
+  active = next;
+  nodes = null;
+  for (const a of document.querySelectorAll('nav a')) {
+    if (a.getAttribute('href') === (review ? '#/review' : '#/')) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+  }
+  document.title = review ? 'btvocab – Admin: Review' : 'btvocab – Admin';
+  if (review) unmountReview = mountReview(view);
+  else { put(view, h('p', { class: 'loading', text: 'Daten werden geladen …' })); refresh(); }
+}
+
 initTheme();
-refresh();
+addEventListener('hashchange', route);
+route();
 setInterval(refresh, 30000);
 let rz;
 addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => state && nodes && put(nodes.dyn.chart, nightChart(state.nights, state.config.budget)), 150); });
