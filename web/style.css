@@ -298,3 +298,12 @@ dl dd { margin: 2px 0 0; color: var(--ink-2); }
 .srcs li { margin-bottom: 3px; overflow-wrap: anywhere; }
 .tier { font-size: 11px; border: 1px solid var(--grid); border-radius: 999px; padding: 0 6px; color: var(--ink-2); white-space: nowrap; }
 .tier-amtlich { border-color: var(--accent); color: var(--accent); }
+.alpha-party { margin-top: 26px; }
+.alpha-party h3 { display: flex; align-items: center; gap: 8px; font-size: 17px; }
+.alpha-party h3 small { font-weight: 400; color: var(--ink-2); font-size: 13.5px; }
+.alpha-party .dot, .claim-meta .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; }
+.conf.strong { color: var(--ink); font-weight: 600; }
+.conf-row { font-size: 12.5px !important; color: var(--ink-2); }
+.claim.compact blockquote { font-size: 14.5px; }
+.more-claims { margin-top: 10px; }
+.more-claims summary { cursor: pointer; color: var(--ink-2); font-size: 14px; }

@@ -81,6 +81,31 @@ separate claims. Prompt v2 additions: exclude personal anecdotes and the speaker
 type "description of a motion/bill" as `rechtlich` with the Drucksache as source; add structured
 fields for Tier B: `quantity`, `unit`, `ref_time`, `ref_area`.
 
+**Prompt v2 implemented (2026-11-30)** — `claims --prompt-version 2` (`SYSTEM_V2` in src/claims.rs): the unit
+rule above, explicit exclusions (intentions/goals, causal attributions, anecdotes, procedural steps),
+"each claim only once", and the fields `quantity`, `unit`, `ref_period`, `ref_area`. `ref_period` is the
+period the claim refers to — the basis for judging truth by the period of the data, not by the
+publication date of a source. First draft had a repetition loop (Gemini at temperature 0 emitted one
+claim 21×; 22 duplicates in 2 of 44 speeches) → fixed in the prompt and with `dedupe()` before storing
+(all models and versions); rerun. Gemini 2.5 Flash, reasoning off, same 14 pilot speeches:
+
+| | v1 | v2 |
+|---|---|---|
+| claims / 1,000 words | 7.8 | 9.5 |
+| quotes verbatim | 99 % | 93 % |
+| numeric share | 44 % | 35 % |
+| WP 18–21 cost | ≈ $132 | ≈ $213 (extra output fields) |
+
+Spot check: anecdotes ("als ich den Antrag las") and intentions ("an 100 Mrd. herangehen") are gone in v2;
+procedural steps slipped through once (now excluded). Which version is better is decided by the gold set.
+
+**Gold set (ready for labelling):** `btvocab claims gold-export` → `data/gold/label.html` (offline page;
+blind — no speaker or party shown; autosave in the browser; CSV export) and `data/gold/gold_sentences.csv`.
+30 speeches disjoint from pilot and alpha sets: WP 21 5 × AfD/Union/SPD/Grüne/Linke, WP 20 3 × FDP, 2 × BSW;
+MPs, 300–1,200 words; 17,600 words, 1,191 sentences. Gemini v1 and v2 extractions of these speeches
+are stored (not shown on the page). After labelling: save the export as `data/gold/gold_labels.csv` and run
+`btvocab claims gold-eval` → sentence-level precision / recall / F1 for every extraction run.
+
 Validation before the full run (≈ 4–5 h of human time):
 1. Hand-label 30 speeches (stratified by party, ≈ 20,000 words): mark every checkable claim.
 2. Compute precision/recall of `none` and `low` against the hand labels; report them on the methods page.
@@ -287,4 +312,51 @@ reference (ignore later data), evidence strictly per claim id, `confidence` 0–
   newspaper article (confidence 40 %). **AI "widerlegt" must never be shown without human review.**
 - Practical rule for the review queue: sort by confidence; ≥ 70 % with an official source = fast human
   confirmation; < 50 % or *widerlegt* = full manual research.
+
+## 11. Prompt iterations for the check (2026-11-30)
+
+Goal (Sebi): iterate the check prompt so that confidence rises **because the research gets better**,
+not synthetically. Measures that do not depend on the model's self-report:
+
+- `btvocab claims audit`: we fetch every cited URL ourselves (`source_cache`) and look for the stated
+  value and the verbatim `evidence_quote` in the page text (HTML; PDFs are counted but not parsed).
+  **Fair evidence** = found in a tier 1–3 source published **up to the speech date**.
+- **Rubric confidence**, computed by us from the facts the model reports (best source tier, read in full,
+  source fits the speech date/period, derived values, independent sources); **audited confidence** =
+  min(model, rubric), capped at 50 % without fair evidence. Confidence means exclude "nicht prüfbar".
+- Calibration: share with fair evidence per model-confidence bucket.
+
+Dev set: the 33 numeric claims of the pilot (Gemini extraction), same claims for every version.
+
+| Version | Change | Fair evidence | Quotes found | amtlich | after speech | Model / audited conf. | widerlegt |
+|---|---|---|---|---|---|---|---|
+| v2 | reputation tiers + confidence (baseline) | 55 % | – | 55 % | 13 % | 55 / 53 % | 3 |
+| v3 | open sources, verbatim quotes, checklist, strict "widerlegt" | 58 % | 94 % | 39 % | 10 % | 54 / 35 % | 0 |
+| v4 | HTML fallbacks, ≥ 3 searches, checklist about research not claim | 61 % | 94 % | 54 % | 10 % | 53 / 44 % | 0 |
+| v5 | v4, **one claim per call** | 76 % | 94 % | 48 % | 23 % | 52 / 44 % | 0 |
+| v6 | v4 + sources only up to speech date | 61 % | 95 % | 47 % | 6 % | 55 / 40 % | 0 |
+| v7 | v4 + later sources only as marked context | 53 % | 94 % | 50 % | 24 % | 58 / 44 % | 1 |
+| v8 | **replicate of v5** (identical) | 58 % | 89 % | 42 % | 29 % | 55 / 41 % | 0 |
+| Sonnet (v4) | stronger model | 48 % | 100 % | 58 % | 19 % | 65 / 52 % | 0 |
+
+Findings:
+- **Run-to-run noise is large**: v5 and its identical replicate v8 differ by 18 points in fair evidence
+  (verdicts agree 31/33). With 33 claims the 95 % interval of a share is ≈ ± 16 points, so the
+  evidence differences between v3–v8 are within noise. No version after v4 is demonstrably better.
+- **Robust improvements v2 → v3+** (in every run): no premature "widerlegt" (manual review of 11
+  disagreements: v2's three "widerlegt" were wrong or premature; v3/v4 judged them "ungenau"/"nicht prüfbar"),
+  verbatim quotes 89–95 % genuine, and claims with model confidence ≥ 70 % had fair evidence in 100 %
+  of cases in every v3+ run (n = 4 per run — small).
+- **Confidence did not inflate**: model confidence stayed at 52–58 % across all versions. The rise of the
+  audited confidence from v3 (35 %) to v4 (44 %) comes from a fairer rubric (v3 penalised the finding
+  "definition differs" as if it were weak research) — a measurement change, not a better model.
+- **Date instructions backfire with Haiku**: stricter wording (v6, v7) made it give up more often
+  ("nicht prüfbar" 10–13) without reducing errors. Better solved on our side: the audit only counts
+  evidence up to the speech date, and the page marks later sources.
+- **Sonnet** reads more in full (65 %) and is more decisive (model 65 %), but cites ≈ 1 source per claim,
+  so less evidence is confirmed; not worth the larger subscription share.
+- Choice for the alpha: v4 prompt, one claim per call (= v5). ≈ 67,000 input tokens per claim
+  (≈ $0.06 at API list price; subscription: nothing billed).
+- Next lever (not done): more claims in the dev set (≥ 100) or repeated runs, so differences of
+  ≈ 10 points become measurable; a human-reviewed gold set for verdict accuracy.
 

@@ -3,6 +3,7 @@
 //! See PLAN.md for the research notes and roadmap, PROGRESS.md for status.
 
 mod analyze;
+mod claimaudit;
 mod claims;
 mod claudecli;
 mod comments;
@@ -194,6 +195,9 @@ enum Command {
         /// Parallel requests assumed for the runtime estimate (paid models allow many).
         #[arg(long, global = true, default_value_t = 8.0)]
         concurrency: f64,
+        /// Extraction prompt version (1 = pilot, 2 = atomic claims + period fields).
+        #[arg(long = "prompt-version", global = true, default_value_t = 1)]
+        prompt_version: i64,
     },
     /// Emotion by topic: ed8 emotion rates per party relative to the average speech on the same
     /// agenda topic (needs `llm topics`). Writes <data-dir>/topic_emotion.csv.
@@ -246,7 +250,15 @@ enum ClaimsCmd {
         /// Stop after this many new requests.
         #[arg(long)]
         limit: Option<usize>,
+        /// Speech set: pilot | gold | latest:N.
+        #[arg(long, default_value = "pilot")]
+        set: String,
     },
+    /// Write the 30-speech gold set for human labelling to <data-dir>/gold (CSV + offline page).
+    GoldExport,
+    /// Sentence-level precision / recall of every extraction run on the gold set against the
+    /// human labels (<data-dir>/gold/gold_labels.csv, exported from the labelling page).
+    GoldEval,
     /// Only recompute estimates and claims_pilot.json from stored pilot results (no API calls).
     Estimate,
     /// Run the pilot through the Claude Code CLI (`claude -p`, uses the Claude subscription):
@@ -259,6 +271,9 @@ enum ClaimsCmd {
         /// Speeches per call.
         #[arg(long, default_value_t = 5)]
         batch: usize,
+        /// Speech set: pilot | latest:N (newest N debate speeches per party).
+        #[arg(long, default_value = "pilot")]
+        set: String,
     },
     /// Tier C: `claude -p` with web search drafts verdict suggestions (reputation-ranked sources,
     /// self-critical confidence) for the claims of the reference run (--model / --reasoning).
@@ -272,12 +287,48 @@ enum ClaimsCmd {
         /// Stop after this many claims.
         #[arg(long)]
         limit: Option<usize>,
-        /// Claims (of the same speech) per call.
-        #[arg(long, default_value_t = 3)]
+        /// Claims (of the same speech) per call. 1 = deepest research (measured: evidence 64 % → 79 %).
+        #[arg(long, default_value_t = 1)]
         per_call: usize,
         /// Parallel claude processes.
         #[arg(long, default_value_t = 3)]
         jobs: usize,
+        /// Speech set: pilot | latest:N.
+        #[arg(long, default_value = "pilot")]
+        set: String,
+        /// Check prompt version.
+        #[arg(long = "check-version", default_value_t = claims::CHECK_VERSION)]
+        check_version: i64,
+    },
+    /// Alpha page data: checked claims of a speech set (default: newest 3 speeches per party) with
+    /// AI verdicts and audited confidence → <data-dir>/factcheck_alpha.json (export copies it).
+    /// Uses the extraction run --model/--reasoning (e.g. claude-cli/haiku, batch5).
+    Alpha {
+        #[arg(long = "cli-model", default_value = "haiku")]
+        cli_model: String,
+        #[arg(long, default_value = "latest:3")]
+        set: String,
+        #[arg(long = "check-version", default_value_t = claims::CHECK_VERSION)]
+        check_version: i64,
+        /// Minimum audited confidence shown by default.
+        #[arg(long, default_value_t = 60)]
+        gate: i64,
+    },
+    /// Independent audit of the AI check suggestions: fetch every cited source, look for the
+    /// value and the verbatim evidence quotes, compare model / rubric / audited confidence per
+    /// prompt version (no LLM calls).
+    Audit {
+        #[arg(long = "cli-model", default_value = "haiku")]
+        cli_model: String,
+        /// Check prompt versions to compare.
+        #[arg(long, value_delimiter = ',', default_value = "2,3")]
+        versions: Vec<i64>,
+        /// Speech set whose claims are compared.
+        #[arg(long, default_value = "pilot")]
+        set: String,
+        /// Only numeric claims (the iteration dev set).
+        #[arg(long)]
+        numeric: bool,
     },
 }
 
@@ -528,26 +579,64 @@ fn main() -> Result<()> {
                 }
             }
         }
-        Command::Claims { cmd, model, reasoning, concurrency } => {
+        Command::Claims { cmd, model, reasoning, concurrency, prompt_version } => {
+            claims::set_prompt_version(prompt_version)?;
             let mut conn = db::open(&db::db_path(&cli.data_dir))?;
             analyze::compute(&mut conn)?;
             let model = model.unwrap_or_else(llm::default_model);
             let (model, reasoning) = match cmd {
-                ClaimsCmd::Pilot { limit } => {
+                ClaimsCmd::Pilot { limit, set } => {
+                    let set = claims::speech_set(&conn, &set)?;
                     let mut client = llm_client(&cli.data_dir, 1.0, &reasoning)?;
-                    let n = claims::run(&conn, &mut client, &model, &reasoning, limit)?;
+                    let n = claims::run(&conn, &mut client, &model, &reasoning, limit, &set)?;
                     eprintln!("claims pilot: {n} new requests");
                     (model, reasoning)
                 }
-                ClaimsCmd::Cli { cli_model, batch } => {
-                    let n = claims::run_cli(&conn, &cli.data_dir, &cli_model, batch)?;
+                ClaimsCmd::Cli { cli_model, batch, set } => {
+                    let set = claims::speech_set(&conn, &set)?;
+                    let n = claims::run_cli(&conn, &cli.data_dir, &cli_model, batch, &set)?;
                     eprintln!("claims cli: {n} speeches labelled");
                     (format!("claude-cli/{cli_model}"), format!("batch{batch}"))
                 }
                 ClaimsCmd::Estimate => (model, reasoning),
-                ClaimsCmd::Check { cli_model, numeric, limit, per_call, jobs } => {
-                    claims::check_cli(&conn, &cli.data_dir, &cli_model, &model, &reasoning, numeric, limit, per_call, jobs)?;
-                    (model, reasoning)
+                ClaimsCmd::GoldExport => {
+                    claims::gold_export(&conn, &cli.data_dir.join("gold"))?;
+                    return Ok(());
+                }
+                ClaimsCmd::GoldEval => {
+                    claims::gold_eval(&conn, &cli.data_dir.join("gold").join("gold_labels.csv"))?;
+                    return Ok(());
+                }
+                ClaimsCmd::Check { cli_model, numeric, limit, per_call, jobs, set, check_version } => {
+                    let set = claims::speech_set(&conn, &set)?;
+                    claims::check_cli(&conn, &cli.data_dir, &cli_model, &model, &reasoning, &set, check_version, numeric, limit, per_call, jobs)?;
+                    return Ok(());
+                }
+                ClaimsCmd::Alpha { cli_model, set, check_version, gate } => {
+                    let set = claims::speech_set(&conn, &set)?;
+                    let keys = claims::claim_keys(&conn, &model, &reasoning, &set, false)?;
+                    claimaudit::print(&claimaudit::audit(&conn, &format!("claude-cli/{cli_model}"), &[check_version], Some(&keys))?);
+                    let mut v = claims::alpha_json(&conn, &cli_model, &model, &reasoning, &set, check_version, gate)?;
+                    // Iteration log: audit metrics per check prompt version on the pilot dev set
+                    // (numeric claims of the Gemini extraction run).
+                    let pilot = claims::sample(&conn)?;
+                    let dev = claims::claim_keys(&conn, "google/gemini-2.5-flash", "none", &pilot, true)?;
+                    let its = claimaudit::audit(&conn, &format!("claude-cli/{cli_model}"), &[2, 3, 4, 5, 6, 7, 8], Some(&dev))?;
+                    v["iterations"] = serde_json::Value::Array(its.iter().filter(|s| s.n > 0).map(claimaudit::to_json).collect());
+                    for p in v["parties"].as_array().into_iter().flatten() {
+                        eprintln!("  {:<24} {} checked, {} shown", p["party"].as_str().unwrap_or(""), p["checked"], p["shown"]);
+                    }
+                    let out = cli.data_dir.join("factcheck_alpha.json");
+                    claims::write(&out, &v)?;
+                    eprintln!("written to {}", out.display());
+                    return Ok(());
+                }
+                ClaimsCmd::Audit { cli_model, versions, set, numeric } => {
+                    let set = claims::speech_set(&conn, &set)?;
+                    let keys = claims::claim_keys(&conn, &model, &reasoning, &set, numeric)?;
+                    let sums = claimaudit::audit(&conn, &format!("claude-cli/{cli_model}"), &versions, Some(&keys))?;
+                    claimaudit::print(&sums);
+                    return Ok(());
                 }
             };
             let mut v = claims::estimate(&conn, &model, &reasoning, concurrency)?;

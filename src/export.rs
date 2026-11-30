@@ -295,6 +295,10 @@ pub fn export(conn: &Connection, out: &Path, o: &ExportOptions) -> Result<()> {
         let _ = std::fs::remove_file(&tc);
     }
 
+    // factcheck_alpha.json — newest checked claims per party (`btvocab claims alpha`).
+    if let Some(src) = conn.path().map(Path::new).and_then(Path::parent).map(|d| d.join("factcheck_alpha.json")).filter(|p| p.exists()) {
+        std::fs::copy(&src, dir.join("factcheck_alpha.json"))?;
+    }
     // factcheck_pilot.json — fact-check preview page (#/faktencheck), from `btvocab claims pilot`.
     let pilot = conn.path().map(Path::new).and_then(Path::parent).map(|d| d.join("claims_pilot.json"));
     let fj = dir.join("factcheck_pilot.json");

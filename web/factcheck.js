@@ -95,6 +95,68 @@ const suggestLine = (g) => h('details', { class: 'sugline' },
   h('summary', {}, 'KI-Vorschlag: ', badge(SUG[g.verdict] || 'na'), ' ', h('span', { class: 'conf', text: confText(g) })),
   suggestBox(g));
 
+/* ---------- alpha: newest AI-checked claims per party ---------- */
+function alphaCard(a, compact) {
+  const st = SUG[a.verdict] || 'na';
+  return h('article', { class: 'claim alpha' + (compact ? ' compact' : '') },
+    h('div', { class: 'claim-head' }, badge(st),
+      h('span', { class: 'conf strong', title: 'Geprüfte Konfidenz: Selbsteinschätzung des Modells, begrenzt durch eine Regelbewertung der Quellen und die automatische Belegprüfung', text: `Konfidenz ${a.audited} %` }),
+      h('span', { class: 'ctype', text: `KI-geprüft, nicht von Menschen bestätigt` })),
+    h('blockquote', { text: `„${a.q}“` }),
+    h('p', { class: 'claim-norm' }, h('b', { text: 'Prüfbare Aussage: ' }), a.c),
+    compact ? null : [
+      a.value ? h('p', {}, h('b', { text: 'Laut Quelle: ' }), a.value) : null,
+      a.note ? h('p', { class: 'claim-find' }, h('b', { text: 'Einordnung: ' }), a.note) : null,
+      sourceList(a),
+      h('p', { class: 'claim-src' }, h('b', { text: 'Selbsteinschätzung: ' }), a.confidence_reason || '–'),
+      h('p', { class: 'conf-row' }, `Modell ${a.confidence ?? '–'} % · Regelbewertung ${a.rubric ?? '–'} % · Beleg automatisch gefunden: ${a.evidence ? 'ja' : 'nein'}`),
+    ],
+    h('p', { class: 'claim-meta' }, h('i', { class: 'dot', style: { background: color(a.party) } }),
+      `${a.speaker} (${short(a.party)}) · ${fmtDate(a.date)} · `, h('a', { href: pdfUrl(a), text: `Plenarprotokoll ${a.wp}/${a.session}` })));
+}
+
+const ITER_DE = {
+  2: 'Quellen nach Ansehen, Konfidenz (Ausgangsversion)', 3: 'Quellen öffnen, wörtliche Belegzitate, Checkliste, strenges „widerlegt“',
+  4: 'Ersatzseiten für amtliche Quellen, mind. drei Suchen, Checkliste zur Recherche', 5: 'wie v4, eine Behauptung je Aufruf',
+  6: 'v4 + nur Quellen bis zum Redetermin', 7: 'v4 + spätere Quellen nur markiert', 8: 'Wiederholung von v5 (Rauschen messen)',
+};
+function iterationTable(A) {
+  const its = A.iterations || [];
+  if (!its.length) return null;
+  const P = (x) => (x == null ? '–' : pct(x));
+  return h('details', { class: 'tbl' }, h('summary', { text: 'Wie die Prüfung verbessert wurde (Prompt-Versionen)' }),
+    h('p', { class: 'note', text: 'Jede Version hat dieselben 33 Zahlenbehauptungen aus den Pilotreden geprüft. „Beleg gefunden“ misst unabhängig vom Modell: Wir rufen die genannten Quellen selbst ab und suchen Wert bzw. Belegzitat im Text; gezählt werden nur Quellen bis zum Tag der Rede. Ziel war, dass die Konfidenz nur steigt, wenn die Belege besser werden.' }),
+    table('Prüf-Prompt-Versionen im Vergleich',
+      [{ label: 'Version' }, { label: 'Änderung' }, { label: 'Beleg gefunden', right: true }, { label: 'Zitate echt', right: true }, { label: 'amtliche Quellen', right: true }, { label: 'Quellen nach der Rede', right: true }, { label: 'Konfidenz Modell / geprüft', right: true }],
+      its.map((x) => [`v${x.version}`, ITER_DE[x.version] || '', P(x.evidence_pre), P(x.quotes_found), P(x.amtlich), P(x.post_date), `${fmt(x.model_conf, 0)} / ${fmt(x.audited_conf, 0)} %`])),
+    h('p', { class: 'note', text: 'Ergebnis: Ab v3 gibt es keine voreiligen „widerlegt“ mehr, und die Belegzitate sind fast immer echt. Die Unterschiede zwischen v3 und v8 liegen im Zufallsbereich – v5 und seine identische Wiederholung v8 unterscheiden sich um 18 Prozentpunkte. Die Konfidenz des Modells ist über alle Versionen nicht gestiegen (52–58 %).' }));
+}
+
+function alphaSection(A) {
+  const parties = sortParties(A.parties.map((p) => p.party)).map((p) => A.parties.find((x) => x.party === p));
+  const SHOWN = 3;
+  return h('section', {},
+    h('h2', { text: 'Neueste geprüfte Aussagen je Fraktion' }),
+    h('p', { class: 'sub', text: `Aus den jeweils drei neuesten Debattenreden jeder Fraktion. Ein Sprachmodell (${A.model}) hat jede Behauptung mit Websuche recherchiert. Gezeigt werden Aussagen, deren Beleg die automatische Prüfung im Quelltext wiedergefunden hat und deren geprüfte Konfidenz mindestens ${A.gate} % beträgt – dieselbe Schwelle für alle Fraktionen. Alle übrigen stehen darunter.` }),
+    h('details', { class: 'box explainer' }, h('summary', {}, h('b', { text: 'Wie entsteht die Konfidenz?' })),
+      h('ul', {},
+        h('li', { text: 'Modell: die Selbsteinschätzung des Sprachmodells am Ende seiner Recherche.' }),
+        h('li', { text: 'Regelbewertung: von uns aus Fakten berechnet, die das Modell angibt – Rang der besten Quelle (amtlich vor Wissenschaft vor Medien), ob es die Quelle vollständig gelesen hat, ob die Daten zum Zeitpunkt der Rede passen, ob Werte abgeleitet statt abgelesen wurden.' }),
+        h('li', { text: 'Belegprüfung: Wir rufen jede Quelle selbst ab und suchen den genannten Wert und das wörtliche Belegzitat im Text. Fehlt der Beleg, ist die Konfidenz höchstens 50 %.' }),
+        h('li', { text: 'Angezeigt wird die geprüfte Konfidenz: der kleinere Wert aus Modell und Regelbewertung, gedeckelt ohne Beleg. So steigt sie nur, wenn die Recherche wirklich besser belegt ist.' }))),
+    iterationTable(A),
+    parties.map((p) => {
+      const shown = p.claims.filter((c) => c.shown), rest = p.claims.filter((c) => !c.shown);
+      return h('div', { class: 'alpha-party' },
+        h('h3', {}, h('i', { class: 'dot', style: { background: color(p.party) } }), short(p.party),
+          h('small', { text: ` ${p.checked} geprüft · ${p.shown} über der Schwelle` })),
+        shown.length ? h('div', { class: 'claims' }, shown.slice(0, SHOWN).map((c) => alphaCard(c, false))) : h('p', { class: 'note', text: 'Keine Aussage über der Schwelle.' }),
+        (shown.length > SHOWN || rest.length) ? h('details', { class: 'more-claims' },
+          h('summary', { text: `Weitere ${shown.length - Math.min(SHOWN, shown.length) + rest.length} Aussagen (davon ${rest.length} unter der Schwelle oder nicht prüfbar)` }),
+          h('div', { class: 'claims' }, [...shown.slice(SHOWN), ...rest].map((c) => alphaCard(c, !c.shown)))) : null);
+    }));
+}
+
 /* ---------- review queue prototype (stored only in this browser) ---------- */
 const QKEY = 'btvocab-fc-review-v1';
 const loadQ = () => { try { return JSON.parse(localStorage.getItem(QKEY) || '{}'); } catch { return {}; } };
@@ -159,14 +221,18 @@ function reviewQueue(items) {
 }
 
 export async function pageFactcheck(v, load) {
-  let P;
+  let P, A;
   try { P = await load('factcheck_pilot.json'); } catch { P = null; }
-  const banner = h('div', { class: 'preview-banner', role: 'note' },
-    h('b', { text: 'Vorschau mit Pilotdaten. ' }),
-    'Noch sind nur wenige Reden ausgewertet und keine Aussage von Menschen geprüft: Alle Behauptungen aus echten Reden sind ungeprüft; Urteile erscheinen bisher nur in fiktiven Beispielen.');
+  try { A = await load('factcheck_alpha.json'); } catch { A = null; }
+  const banner = A
+    ? h('div', { class: 'preview-banner', role: 'note' }, h('b', { text: 'Alpha. ' }),
+      'Die Urteile unten hat ein Sprachmodell mit Websuche vorgeschlagen und eine automatische Belegprüfung begrenzt. Von Menschen bestätigt ist noch keines. Maßgeblich sind immer die verlinkten Quellen und das Plenarprotokoll.')
+    : h('div', { class: 'preview-banner', role: 'note' },
+      h('b', { text: 'Vorschau mit Pilotdaten. ' }),
+      'Noch sind nur wenige Reden ausgewertet und keine Aussage von Menschen geprüft: Alle Behauptungen aus echten Reden sind ungeprüft; Urteile erscheinen bisher nur in fiktiven Beispielen.');
   const aiNote = (model) => h('div', { class: 'ai-note', role: 'note' },
     h('b', { text: 'KI-Hinweis: ' }),
-    `Welche Aussagen einer Rede als prüfbare Tatsachenbehauptungen gelten, entscheidet ein Sprachmodell (${model}) automatisch. Es übersieht Behauptungen, hält manche Wertungen für Tatsachen und kann Aussagen beim Zusammenfassen verkürzen – maßgeblich ist immer das wörtliche Zitat im Plenarprotokoll. Das Modell vergibt keine Urteile: „Bestätigt“, „Ungenau“ und „Widerlegt“ setzen Menschen, nur mit zitierbarer Quelle.`);
+    `Welche Aussagen einer Rede als prüfbare Tatsachenbehauptungen gelten, entscheidet ein Sprachmodell (${model}) automatisch. Es übersieht Behauptungen, hält manche Wertungen für Tatsachen und kann Aussagen beim Zusammenfassen verkürzen – maßgeblich ist immer das wörtliche Zitat im Plenarprotokoll. Die Urteile „Bestätigt“, „Ungenau“ und „Widerlegt“ sind in dieser Alpha-Phase Vorschläge eines Sprachmodells mit Websuche und noch nicht von Menschen bestätigt; Sprachmodelle irren sich, auch bei hoher Konfidenz.`);
   const intro = [banner,
     h('h1', { text: 'Faktencheck' }),
     h('p', { class: 'lede', text: 'Wie viele überprüfbare Tatsachenbehauptungen enthalten die Reden der Fraktionen – und welche davon halten einer Prüfung stand? Hier gibt es keine „Ehrlichkeits-Rangliste“: Gezeigt werden die Faktendichte und einzelne, von Menschen geprüfte Aussagen mit Quellen.' })];
@@ -248,9 +314,11 @@ export async function pageFactcheck(v, load) {
     h('h3', { text: 'Art der Behauptungen (alle Pilotreden)' }),
     typeBox,
 
+    A ? alphaSection(A) : [
     h('h2', { text: 'So sehen geprüfte Aussagen aus' }),
     h('p', { class: 'sub', text: 'Fiktive Beispiele mit echten, nachprüfbaren Zahlen. Ein Urteil gibt es nur mit zitierbarer Quelle und nach Prüfung durch zwei Menschen.' }),
     h('div', { class: 'claims' }, EXAMPLES.map(exampleCard)),
+    ],
     h('details', { class: 'box explainer' }, h('summary', {}, h('b', { text: 'Was bedeuten die Urteile?' })),
       h('dl', {},
         h('dt', {}, badge('ok')), h('dd', { text: 'Die Aussage stimmt im Rahmen der festgelegten Toleranz (Rundung, Stand der Daten zum Zeitpunkt der Rede).' }),
