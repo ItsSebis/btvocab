@@ -2,6 +2,7 @@
 //!
 //! See PLAN.md for the research notes and roadmap, PROGRESS.md for status.
 
+mod admin;
 mod analyze;
 mod claimaudit;
 mod claims;
@@ -181,6 +182,15 @@ enum Command {
         /// Reasoning effort for reasoning models ("none" to omit the parameter).
         #[arg(long, global = true, default_value = "low")]
         reasoning: String,
+    },
+    /// Local admin page for the nightly queue (progress, config, requeue). Binds to 127.0.0.1 only, no auth:
+    /// from another machine use `ssh -L 8787:127.0.0.1:8787 host`.
+    Admin {
+        #[arg(long, default_value_t = 8787)]
+        port: u16,
+        /// Bind address (only 127.0.0.1 is accepted).
+        #[arg(long, default_value = "127.0.0.1", hide = true)]
+        bind: String,
     },
     /// Nightly fact-check queue: status, configuration, requeue (docs/nightly-implementation-plan.md).
     Night {
@@ -765,6 +775,7 @@ fn main() -> Result<()> {
             eprintln!("\nwritten to {}", out.display());
             Ok(())
         }
+        Command::Admin { port, bind } => admin::serve(&cli.data_dir, &bind, port),
         Command::Night { cmd } => {
             let conn = db::open(&db::db_path(&cli.data_dir))?;
             nightly::ensure_tables(&conn)?;
