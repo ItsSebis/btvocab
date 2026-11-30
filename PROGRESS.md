@@ -90,6 +90,7 @@ Plan: see PLAN.md. Data notes: docs/zenodo-cpp-bt.md.
 - [x] Alpha set `latest:3` extracted (Haiku batch5, 15 speeches, 121 claims); check v5 running (first run hit the 5-hour subscription limit after 22 claims; resumable). Then `claims alpha` → data/factcheck_alpha.json → page section "Neueste geprüfte Aussagen je Fraktion" (replaces the fictional examples).
 - [x] Extraction prompt v2 (`--prompt-version 2`; repetition loop fixed + `dedupe()`); gold set exported (data/gold/label.html, 30 speeches, blind); Gemini v1+v2 on gold stored. Sebi: label, export to data/gold/gold_labels.csv, then `claims gold-eval`.
 - [x] Sonnet subagent: docs/decision-models.md (fast cheap models; prices verified from OpenRouter, quality not).
+- [x] Alpha check done (100 calls); spot check found 4/5 "widerlegt" caused by extraction drift → faithfulness gate `claims faithful` (Haiku, no tools, $0.03); 28 claims shown on #/faktencheck, warnings for failed ones. Plan §12.
 - [ ] OPEN (Sebi): truth vs "could have known" — my proposal: verdict = truth for the claim's ref_period with best current data (later publications allowed), plus note "damals belegbar"; then check prompt v9 + audit by data period.
 - [ ] Next: prompt v2 + 30 hand-labelled speeches → choose backend (Gemini none vs Haiku batch5), then full WP 18–21 extraction (resumable, daily slices if via subscription).
 

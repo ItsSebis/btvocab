@@ -307,3 +307,5 @@ dl dd { margin: 2px 0 0; color: var(--ink-2); }
 .claim.compact blockquote { font-size: 14.5px; }
 .more-claims { margin-top: 10px; }
 .more-claims summary { cursor: pointer; color: var(--ink-2); font-size: 14px; }
+
+.claim-warn { margin: .4rem 0; padding: .4rem .6rem; border-left: 3px solid var(--warn, #c77700); background: color-mix(in srgb, var(--warn, #c77700) 10%, transparent); font-size: .92em; }

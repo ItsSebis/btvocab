@@ -314,6 +314,17 @@ enum ClaimsCmd {
         #[arg(long, default_value_t = 60)]
         gate: i64,
     },
+    /// Faithfulness check (claude -p, no tools, one call per speech): is each extracted claim
+    /// asserted by the speaker and faithfully worded? Gate for the alpha page.
+    Faithful {
+        #[arg(long = "cli-model", default_value = "haiku")]
+        cli_model: String,
+        #[arg(long, default_value = "latest:3")]
+        set: String,
+        /// Also claims without a check result.
+        #[arg(long)]
+        all: bool,
+    },
     /// Independent audit of the AI check suggestions: fetch every cited source, look for the
     /// value and the verbatim evidence quotes, compare model / rubric / audited confidence per
     /// prompt version (no LLM calls).
@@ -610,6 +621,11 @@ fn main() -> Result<()> {
                 ClaimsCmd::Check { cli_model, numeric, limit, per_call, jobs, set, check_version } => {
                     let set = claims::speech_set(&conn, &set)?;
                     claims::check_cli(&conn, &cli.data_dir, &cli_model, &model, &reasoning, &set, check_version, numeric, limit, per_call, jobs)?;
+                    return Ok(());
+                }
+                ClaimsCmd::Faithful { cli_model, set, all } => {
+                    let set = claims::speech_set(&conn, &set)?;
+                    claims::faith_cli(&conn, &cli.data_dir, &cli_model, &model, &reasoning, &set, !all)?;
                     return Ok(());
                 }
                 ClaimsCmd::Alpha { cli_model, set, check_version, gate } => {

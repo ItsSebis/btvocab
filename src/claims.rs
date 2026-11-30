@@ -917,7 +917,7 @@ pub fn claim_keys(conn: &Connection, ref_model: &str, ref_variant: &str, set: &[
 /// Alpha page data (`factcheck_alpha.json`): every checked claim of the speech set with the AI
 /// verdict, model / rubric / audited confidence and audit result, grouped by party, newest first.
 /// `gate`: minimum audited confidence for a claim to be shown by default (plus audited evidence
-/// and a verdict other than "nicht prüfbar") — the same rule for every party.
+/// and a verdict other than "nicht prüfbar", and a passed faithfulness check) — the same rule for every party.
 pub fn alpha_json(conn: &Connection, cli_model: &str, ref_model: &str, ref_variant: &str, set: &[PilotSpeech], version: i64, gate: i64) -> Result<Value> {
     let mname = format!("claude-cli/{cli_model}");
     let mut parties: std::collections::BTreeMap<String, Vec<Value>> = Default::default();
@@ -949,7 +949,11 @@ pub fn alpha_json(conn: &Connection, cli_model: &str, ref_model: &str, ref_varia
                 )
                 .optional()?;
             let Some((verdict, value, sources, note, conf, reason, rubric, audited, evidence, checked_at)) = row else { continue };
-            let shown = verdict != "nicht prüfbar" && evidence && audited >= gate;
+            // Shown only if the extracted claim faithfully states something the speaker asserted
+            // (faithfulness check) — otherwise the verdict would be about the extractor's words.
+            let fa = faith(conn, &key, ref_model, ref_variant);
+            let faithful = matches!(&fa, Some((true, f, _, _)) if f == "ja");
+            let shown = verdict != "nicht prüfbar" && evidence && audited >= gate && faithful;
             parties.entry(sp.party.clone()).or_default().push(json!({
                 "key": key, "speech": sp.id, "speaker": sp.speaker, "party": sp.party, "date": sp.date, "wp": sp.wahlperiode,
                 "session": sp.session, "top": sp.top_title, "bloc": crate::interactions::bloc_on(&sp.party, &sp.date),
@@ -957,6 +961,7 @@ pub fn alpha_json(conn: &Connection, cli_model: &str, ref_model: &str, ref_varia
                 "verdict": verdict, "value": value, "sources": serde_json::from_str::<Value>(&sources).unwrap_or(Value::Null),
                 "note": note, "confidence": conf, "confidence_reason": reason, "rubric": rubric, "audited": audited,
                 "evidence": evidence, "shown": shown, "checked_at": checked_at,
+                "faith": fa.map(|(a, f, r, c)| json!({"asserted": a, "faithful": f, "reason": r, "corrected": c})),
             }));
         }
     }
@@ -1188,4 +1193,111 @@ mod tests {
         assert_eq!(norm("Die  Inflation lag bei 2,2 %!"), "die inflation lag bei 2 2");
         assert!(norm("„Das ist – so – falsch“, sagte er.").contains(&norm("das ist so falsch")));
     }
+}
+
+// --- Faithfulness gate: does the extracted claim say what the speaker asserted? ---------------
+
+const FAITH_TABLE: &str = "CREATE TABLE IF NOT EXISTS claim_faith (
+    claim_key TEXT NOT NULL, ref_model TEXT NOT NULL, ref_variant TEXT NOT NULL, prompt_version INTEGER NOT NULL,
+    model TEXT NOT NULL, asserted INTEGER NOT NULL, faithful TEXT NOT NULL, reason TEXT, corrected TEXT,
+    created_at TEXT NOT NULL, PRIMARY KEY (claim_key, ref_model, ref_variant, prompt_version, model)) WITHOUT ROWID;";
+
+const FAITH_SYSTEM: &str = "Du prüfst Behauptungen, die ein anderes Modell aus einer Bundestagsrede extrahiert hat. \
+Du prüfst NICHT, ob die Behauptung wahr ist, sondern nur, ob sie die Rede korrekt wiedergibt. \
+Du bekommst die vollständige Rede und eine nummerierte Liste (Zitat q, extrahierte Behauptung c). Für jede Behauptung:\n\
+- asserted: true nur, wenn die Rednerin/der Redner den Inhalt selbst als Tatsache behauptet. false bei Fragen \
+(auch rhetorischen), Forderungen, Ironie, Hypothesen, Wiedergabe der Position anderer, Zwischenrufen.\n\
+- faithful: \"ja\" wenn c genau das sagt, was im Kontext der Rede gemeint ist; \"teilweise\" wenn c zuspitzt, \
+verallgemeinert oder Details ergänzt, die nicht aus der Rede folgen (z. B. ein Datum, eine Zahl, ein Ereignis, \
+das so nicht gesagt wurde); \"nein\" wenn c etwas anderes oder das Gegenteil behauptet. Ergänzungen, die eindeutig \
+aus dem Kontext folgen (z. B. 'gestern' = Tag vor der Rede), sind erlaubt. Ebenfalls \"teilweise\": c lässt eine \
+Abgrenzung weg, die die Rede für diese Zahl oder Aussage macht (Definition, Bereich, Zeitraum, Bezugsgröße, \
+Einschränkung wie 'von der frühen Bildung bis zur Weiterbildung'), sodass ein Prüfer c anders verstehen und mit \
+einer anders abgegrenzten Statistik vergleichen würde. Ebenso \"teilweise\", wenn c nicht für sich allein \
+verständlich ist (unaufgelöste Verweise wie 'entsprechende', 'diese', 'davon', 'dort').\n\
+- reason: ein Satz Begründung. corrected: die korrekte Wiedergabe der Aussage (leer, wenn faithful = ja oder asserted = false).\n\
+Sei streng: im Zweifel \"teilweise\". Gib jede Nummer genau einmal zurück.";
+
+const FAITH_SCHEMA: &str = r#"{"type":"object","properties":{"claims":{"type":"array","items":{"type":"object","properties":{"i":{"type":"integer"},"asserted":{"type":"boolean"},"faithful":{"type":"string","enum":["ja","teilweise","nein"]},"reason":{"type":"string"},"corrected":{"type":"string"}},"required":["i","asserted","faithful","reason","corrected"]}}},"required":["claims"]}"#;
+
+/// Faithfulness check (claude -p, no tools): one call per speech with the full text and all
+/// claims of the reference run that have a check result. Resumable; results in `claim_faith`.
+pub fn faith_cli(conn: &Connection, data_dir: &Path, model: &str, ref_model: &str, ref_variant: &str, set: &[PilotSpeech], only_checked: bool) -> Result<()> {
+    conn.execute_batch(FAITH_TABLE)?;
+    conn.execute_batch(CHECK_TABLE)?;
+    let mname = format!("claude-cli/{model}");
+    let (mut calls, mut cost, mut done) = (0, 0.0, 0);
+    for sp in set {
+        let reply: Option<String> = conn
+            .query_row(
+                "SELECT reply FROM claim_pilot WHERE speech_id = ?1 AND model = ?2 AND reasoning = ?3 AND prompt_version = ?4",
+                params![sp.id, ref_model, ref_variant, prompt_version()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(reply) = reply else { continue };
+        let v: Value = serde_json::from_str(&reply)?;
+        let mut todo = Vec::new();
+        for (k, c) in v["claims"].as_array().cloned().unwrap_or_default().into_iter().enumerate() {
+            let key = format!("{}#{k}", sp.id);
+            let have: bool = conn.query_row(
+                "SELECT COUNT(*) > 0 FROM claim_faith WHERE claim_key = ?1 AND ref_model = ?2 AND ref_variant = ?3 AND prompt_version = ?4 AND model = ?5",
+                params![key, ref_model, ref_variant, prompt_version(), mname],
+                |r| r.get(0),
+            )?;
+            let checked: bool = conn.query_row("SELECT COUNT(*) > 0 FROM claim_check WHERE claim_key = ?1", params![key], |r| r.get(0))?;
+            if !have && (checked || !only_checked) {
+                todo.push((k, key, c));
+            }
+        }
+        if todo.is_empty() {
+            continue;
+        }
+        let list: String = todo.iter().map(|(k, _, c)| format!("{k}. q: {}\n   c: {}\n", c["q"].as_str().unwrap_or(""), c["c"].as_str().unwrap_or(""))).collect();
+        let user = format!("Rede von {} ({}), {}:\n\n{}\n\n=== Behauptungen\n{}", sp.speaker, sp.party, sp.date, sp.text, list);
+        let r = crate::claudecli::run(
+            data_dir,
+            &crate::claudecli::CliCall { model, system: FAITH_SYSTEM, user: &user, schema: FAITH_SCHEMA, tools: "", timeout: std::time::Duration::from_secs(600) },
+        );
+        let r = match r {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("  {}: call failed: {e:#}", sp.id);
+                continue;
+            }
+        };
+        calls += 1;
+        cost += r.cost_equiv;
+        let now = crate::fetch::now_iso();
+        for a in r.value["claims"].as_array().cloned().unwrap_or_default() {
+            let i = a["i"].as_u64().unwrap_or(u64::MAX) as usize;
+            let Some((_, key, _)) = todo.iter().find(|(k, _, _)| *k == i) else { continue };
+            conn.execute(
+                "INSERT OR REPLACE INTO claim_faith VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![key, ref_model, ref_variant, prompt_version(), mname, a["asserted"] == true, a["faithful"].as_str().unwrap_or("teilweise"),
+                        a["reason"].as_str(), a["corrected"].as_str(), now],
+            )?;
+            done += 1;
+        }
+        eprintln!("  {}: {} claims, {:.0} s, ≈ ${:.3}", sp.id, todo.len(), r.seconds, r.cost_equiv);
+    }
+    eprintln!("claims faithful: {done} judged in {calls} calls, ≈ ${cost:.2} list-price equivalent");
+    let mut st = conn.prepare(
+        "SELECT asserted, faithful, COUNT(*) FROM claim_faith WHERE ref_model = ?1 AND ref_variant = ?2 AND prompt_version = ?3 AND model = ?4 GROUP BY 1, 2 ORDER BY 1 DESC, 2",
+    )?;
+    for row in st.query_map(params![ref_model, ref_variant, prompt_version(), mname], |r| Ok((r.get::<_, bool>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))? {
+        let (a, f, n) = row?;
+        eprintln!("  asserted {:<5} faithful {:<9} {n}", a, f);
+    }
+    Ok(())
+}
+
+/// Faithfulness result for a claim (asserted, faithful, reason, corrected), if checked.
+fn faith(conn: &Connection, key: &str, ref_model: &str, ref_variant: &str) -> Option<(bool, String, Option<String>, Option<String>)> {
+    conn.query_row(
+        "SELECT asserted, faithful, reason, corrected FROM claim_faith WHERE claim_key = ?1 AND ref_model = ?2 AND ref_variant = ?3 AND prompt_version = ?4 ORDER BY created_at DESC LIMIT 1",
+        params![key, ref_model, ref_variant, prompt_version()],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )
+    .ok()
 }

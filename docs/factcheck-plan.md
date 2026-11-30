@@ -360,3 +360,28 @@ Findings:
 - Next lever (not done): more claims in the dev set (≥ 100) or repeated runs, so differences of
   ≈ 10 points become measurable; a human-reviewed gold set for verdict accuracy.
 
+
+
+## 12. Alpha run and faithfulness gate (2026-11-30)
+
+Alpha set `latest:3` (15 newest debate speeches, 5 Fraktionen, Haiku batch5 extraction, 116 claims), check
+v5 (Haiku + WebSearch/WebFetch, one claim per call, 100 calls after resuming from the 5-hour limit):
+bestätigt 35, ungenau 53, nicht prüfbar 23, widerlegt 5; audit evidence 93 %, model confidence ≥ 70 % → evidence 100 % (n = 37).
+
+**Spot check of the 40 claims that passed the first gate:** bestätigt/ungenau were mostly sound, but 4 of 5
+"widerlegt" were wrong *because of the extraction*, not the check: a rhetorical question turned into a
+statement ("Wo bleiben die 1,5 Mrd.?" → "1,5 Mrd. sind vorgesehen"), an invented date ("in weniger als zwei
+Wochen" → "Landtagswahl am 8. Dezember", twice), and a dropped scope ("von der frühen Bildung bis zur
+Weiterbildung … rund 5 Mrd." compared against Destatis' total education budget of 10 Mrd.).
+
+→ **`claims faithful`** (src/claims.rs `faith_cli`): Haiku via claude -p, no tools, one call per speech with the full
+text: per claim `asserted` (own factual assertion, not a question / demand / irony / someone else's position)
+and `faithful` ja / teilweise / nein (added details, dropped scope, unresolved references → teilweise). ≈ $0.03
+for 116 claims. The alpha page shows a claim only if asserted and faithful = ja; failed claims show a warning
+with the corrected wording. Result: 71 of 116 pass; all 5 "widerlegt" are filtered out; 28 claims shown
+(AfD 2, Grüne 10, Union 4, Linke 7, SPD 5). The prompt was tightened twice on these examples (scope, self-containment) —
+it is tuned on the alpha set itself, so its precision must be confirmed on the gold set; it is strict (also flags
+harmless additions like a first name or an inferred year), which costs coverage, not correctness.
+
+Lessons: the dominant error source for "widerlegt" is extraction drift, so (1) extraction v2 should be evaluated with the
+gold set before a larger run, and (2) check prompt v9 should get the surrounding sentences, not only quote + claim.

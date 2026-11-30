@@ -104,6 +104,7 @@ function alphaCard(a, compact) {
       h('span', { class: 'ctype', text: `KI-geprüft, nicht von Menschen bestätigt` })),
     h('blockquote', { text: `„${a.q}“` }),
     h('p', { class: 'claim-norm' }, h('b', { text: 'Prüfbare Aussage: ' }), a.c),
+    faithNote(a),
     compact ? null : [
       a.value ? h('p', {}, h('b', { text: 'Laut Quelle: ' }), a.value) : null,
       a.note ? h('p', { class: 'claim-find' }, h('b', { text: 'Einordnung: ' }), a.note) : null,
@@ -113,6 +114,16 @@ function alphaCard(a, compact) {
     ],
     h('p', { class: 'claim-meta' }, h('i', { class: 'dot', style: { background: color(a.party) } }),
       `${a.speaker} (${short(a.party)}) · ${fmtDate(a.date)} · `, h('a', { href: pdfUrl(a), text: `Plenarprotokoll ${a.wp}/${a.session}` })));
+}
+
+// Faithfulness check: does the extracted claim say what the speaker asserted? Shown only when it
+// failed — then the verdict refers to the extraction, not to the speaker.
+function faithNote(a) {
+  const f = a.faith;
+  if (!f || (f.asserted && f.faithful === 'ja')) return null;
+  const what = !f.asserted ? 'keine eigene Tatsachenbehauptung der Rede' : f.faithful === 'nein' ? 'gibt die Rede falsch wieder' : 'gibt die Rede nur ungenau wieder';
+  return h('p', { class: 'claim-warn' }, h('b', { text: `Achtung, Extraktion ${what}: ` }), f.reason || '',
+    f.corrected ? [' Korrekt wäre: ', h('i', { text: f.corrected })] : null, ' Das Urteil bezieht sich daher nicht auf die Aussage der Rede.');
 }
 
 const ITER_DE = {
@@ -137,7 +148,7 @@ function alphaSection(A) {
   const SHOWN = 3;
   return h('section', {},
     h('h2', { text: 'Neueste geprüfte Aussagen je Fraktion' }),
-    h('p', { class: 'sub', text: `Aus den jeweils drei neuesten Debattenreden jeder Fraktion. Ein Sprachmodell (${A.model}) hat jede Behauptung mit Websuche recherchiert. Gezeigt werden Aussagen, deren Beleg die automatische Prüfung im Quelltext wiedergefunden hat und deren geprüfte Konfidenz mindestens ${A.gate} % beträgt – dieselbe Schwelle für alle Fraktionen. Alle übrigen stehen darunter.` }),
+    h('p', { class: 'sub', text: `Aus den jeweils drei neuesten Debattenreden jeder Fraktion. Ein Sprachmodell (${A.model}) hat jede Behauptung mit Websuche recherchiert. Gezeigt werden Aussagen, deren Beleg die automatische Prüfung im Quelltext wiedergefunden hat deren geprüfte Konfidenz mindestens ${A.gate} % beträgt und bei denen ein zweiter Modelldurchlauf bestätigt hat, dass die geprüfte Aussage wirklich das wiedergibt, was in der Rede behauptet wurde (keine Fragen, keine fremden Zitate, keine hinzugedichteten Details) – dieselben Regeln für alle Fraktionen. Alle übrigen stehen darunter.` }),
     h('details', { class: 'box explainer' }, h('summary', {}, h('b', { text: 'Wie entsteht die Konfidenz?' })),
       h('ul', {},
         h('li', { text: 'Modell: die Selbsteinschätzung des Sprachmodells am Ende seiner Recherche.' }),
