@@ -69,6 +69,16 @@ function exampleCard(e) {
     h('p', { class: 'claim-meta' }, h('i', { class: 'dot', style: { background: 'var(--pc-other)' } }), `Erika Beispiel (fiktive Abgeordnete) · Prüfung: ${e.review}`));
 }
 
+const SUG = { 'bestätigt': 'ok', ungenau: 'vague', widerlegt: 'wrong', 'nicht prüfbar': 'na' };
+function suggestBox(g) {
+  return h('div', { class: 'suggest' },
+    h('p', {}, h('b', { text: 'KI-Vorschlag: ' }), badge(SUG[g.verdict] || 'na'), h('span', { class: 'ctype', text: ` ${g.model}, mit Websuche – kein Urteil` })),
+    g.value ? h('p', {}, h('b', { text: 'Wert laut Quelle: ' }), g.value) : null,
+    g.note ? h('p', { text: g.note }) : null,
+    g.source_url ? h('p', { class: 'claim-src' }, 'Quelle: ', h('a', { href: g.source_url, rel: 'noopener', text: g.source_title || g.source_url })) : null,
+    h('p', { class: 'note', text: 'Vorschläge sind oft falsch: Quelle öffnen und selbst prüfen.' }));
+}
+
 /* ---------- review queue prototype (stored only in this browser) ---------- */
 const QKEY = 'btvocab-fc-review-v1';
 const loadQ = () => { try { return JSON.parse(localStorage.getItem(QKEY) || '{}'); } catch { return {}; } };
@@ -123,10 +133,9 @@ function reviewQueue(items) {
         h('div', {},
           h('h3', { text: 'Aussage' }), claimCard(it.c, it.s, state[it.key] ? state[it.key].verdict : 'review'),
           h('h3', { text: 'Automatischer Abgleich (Ebene B)' }),
-          h('dl', { class: 'qauto' },
-            h('dt', { text: 'Zugeordnete Datenreihe' }), h('dd', { text: it.c.src || 'keine Zuordnung – manuell suchen' }),
-            h('dt', { text: 'Wert laut Datenreihe' }), h('dd', { text: '— (in der Vorschau nicht abgefragt)' }),
-            h('dt', { text: 'Vorschlag' }), h('dd', { text: '— Urteil immer durch Menschen' }))),
+          it.c.suggest ? suggestBox(it.c.suggest) : h('dl', { class: 'qauto' },
+            h('dt', { text: 'Mögliche Datenreihe' }), h('dd', { text: it.c.src || 'keine Zuordnung – manuell suchen' }),
+            h('dt', { text: 'KI-Vorschlag' }), h('dd', { text: '— für diese Aussage noch keiner' }))),
         h('div', {}, h('h3', { text: 'Prüfung' }), form, msg)));
   }
   draw();
@@ -137,15 +146,18 @@ export async function pageFactcheck(v, load) {
   let P;
   try { P = await load('factcheck_pilot.json'); } catch { P = null; }
   const banner = h('div', { class: 'preview-banner', role: 'note' },
-    h('b', { text: 'Vorschau – Entwurf zur Abstimmung. ' }),
-    'Diese Seite zeigt, wie der Faktencheck aussehen soll. Echte Prüfergebnisse gibt es noch nicht: Alle Behauptungen aus echten Reden sind ungeprüft; Urteile erscheinen nur in fiktiven Beispielen.');
+    h('b', { text: 'Vorschau mit Pilotdaten. ' }),
+    'Noch sind nur wenige Reden ausgewertet und keine Aussage von Menschen geprüft: Alle Behauptungen aus echten Reden sind ungeprüft; Urteile erscheinen bisher nur in fiktiven Beispielen.');
+  const aiNote = (model) => h('div', { class: 'ai-note', role: 'note' },
+    h('b', { text: 'KI-Hinweis: ' }),
+    `Welche Aussagen einer Rede als prüfbare Tatsachenbehauptungen gelten, entscheidet ein Sprachmodell (${model}) automatisch. Es übersieht Behauptungen, hält manche Wertungen für Tatsachen und kann Aussagen beim Zusammenfassen verkürzen – maßgeblich ist immer das wörtliche Zitat im Plenarprotokoll. Das Modell vergibt keine Urteile: „Bestätigt“, „Ungenau“ und „Widerlegt“ setzen Menschen, nur mit zitierbarer Quelle.`);
   const intro = [banner,
     h('h1', { text: 'Faktencheck' }),
     h('p', { class: 'lede', text: 'Wie viele überprüfbare Tatsachenbehauptungen enthalten die Reden der Fraktionen – und welche davon halten einer Prüfung stand? Hier gibt es keine „Ehrlichkeits-Rangliste“: Gezeigt werden die Faktendichte und einzelne, von Menschen geprüfte Aussagen mit Quellen.' })];
   if (!P) { put(v, ...intro, h('p', { class: 'note', text: 'Noch keine Pilotdaten (btvocab claims pilot).' })); return null; }
 
   const M = P.measured, sp = P.speeches;
-  const all = sp.flatMap((s) => s.claims.map((c) => ({ c, s })));
+  const all = sp.flatMap((s) => s.claims.map((c, k) => ({ c, s, k })));
   const modern = sp.filter((s) => s.wp >= 20);
   const byParty = new Map();
   for (const s of modern) { const e = byParty.get(s.party) || { claims: 0, words: 0, n: 0 }; e.claims += s.claims.length; e.words += s.words; e.n += 1; byParty.set(s.party, e); }
@@ -168,13 +180,21 @@ export async function pageFactcheck(v, load) {
     put(list, h('div', { class: 'claims' }, shown.map(({ c, s }) => claimCard(c, s, 'none'))),
       sel.length > shown.length ? h('p', { class: 'after-chart' }, h('button', { type: 'button', class: 'btn', text: `Alle ${sel.length} Behauptungen anzeigen`, onclick: () => { st.more = true; drawList(); } })) : null);
   };
-  const queueItems = all.filter(({ c }) => c.t === 'statistik' || c.num).slice(0, 12).map(({ c, s }, k) => ({ c, s, key: `${s.id}#${k}` }));
+  // Claims with an AI suggestion first (Tier C test), then other numeric claims.
+  const numeric = all.filter(({ c }) => c.t === 'statistik' || c.num);
+  const queueItems = [...numeric.filter(({ c }) => c.suggest), ...numeric.filter(({ c }) => !c.suggest)].slice(0, 12).map(({ c, s, k }) => ({ c, s, key: `${s.id}#${k}` }));
 
-  const alt = (P.alternatives || [])[0];
-  const est = P.estimates.map((e, k) => [e.scope, fmt(e.speeches), `${fmt(e.words / 1e6, 1)} Mio.`, usd(e.cost_usd), alt ? usd(alt.estimates[k].cost_usd) : '–', dur(e.hours), fmt(e.claims)]);
-  const rLabel = (r) => (r === 'none' ? 'ohne Denkschritte' : `Denkschritte „${r}“`);
-
-  put(v, ...intro,
+  // One row per measured backend / setting (primary first). WP 18–21 and monthly columns.
+  const runLabel = (r) => {
+    if (r.model.startsWith('claude-cli/')) return `${r.model.slice(11)} über claude -p (Abo), ${r.reasoning.replace('batch', '')} Rede(n) je Aufruf`;
+    return `${r.model}, ${r.reasoning === 'none' ? 'ohne Denkschritte' : `Denkschritte „${r.reasoning}“`}`;
+  };
+  const runRows = [P, ...(P.alternatives || [])].map((r) => {
+    const wp = r.estimates[0], mo = r.estimates[r.estimates.length - 1], cli = r.model.startsWith('claude-cli/');
+    return [runLabel(r), fmt(r.measured.claims_per_1000_words, 1), pct(r.measured.verbatim_share), usd(r.measured.cost_usd) + (cli ? '*' : ''),
+      usd(wp.cost_usd) + (cli ? '*' : ''), dur(wp.hours), usd(mo.cost_usd) + (cli ? '*' : '')];
+  });
+  put(v, ...intro, aiNote(P.model),
     h('div', { class: 'tiles' },
       h('div', { class: 'tile' }, h('div', { class: 'lab', text: 'Pilotreden' }), h('div', { class: 'val', text: fmt(M.speeches) })),
       h('div', { class: 'tile' }, h('div', { class: 'lab', text: 'Prüfbare Behauptungen' }), h('div', { class: 'val', text: fmt(M.claims) })),
@@ -211,13 +231,15 @@ export async function pageFactcheck(v, load) {
 
     h('h2', { text: 'Prüfwarteschlange (Prototyp)' }),
     h('p', { class: 'sub', text: 'So bearbeitet die Redaktion Zahlenbehauptungen. In dieser Vorschau wird nichts veröffentlicht oder übertragen: Eingaben bleiben nur in diesem Browser und lassen sich als CSV exportieren.' }),
+    queueItems.some((x) => x.c.suggest) ? h('p', { class: 'note', text: 'KI-Vorschläge (Test mit 6 Aussagen, Claude Haiku mit Websuche): Das Modell findet passende Zahlen und Quellen, die Vorschläge sind aber unzuverlässig. In 2 von 6 Fällen war der Vorschlag methodisch falsch: einmal mit Daten von nach der Rede, einmal mit Belegen einer anderen Aussage. Meist nennt es Sekundärquellen. Deshalb nur Recherchehilfe, nie Urteil.' }) : null,
     reviewQueue(queueItems),
 
     h('h2', { text: 'Aufwand und Kosten (gemessen)' }),
-    h('p', { class: 'sub', text: `Hochgerechnet aus ${fmt(M.speeches)} echten Anfragen an ${P.model}: ${fmt(M.prompt_tokens)} Eingabe- und ${fmt(M.completion_tokens)} Ausgabe-Tokens, davon ${fmt(M.reasoning_tokens)} für interne Denkschritte; abgerechnet ${usd(M.cost_usd)}. Laufzeit bei ${fmt(P.concurrency)} parallelen Anfragen.` }),
-    table('Behauptungen herausziehen – Kosten je Umfang',
-      [{ label: 'Umfang' }, { label: 'Reden', right: true }, { label: 'Wörter', right: true }, { label: `Kosten (${rLabel(P.reasoning)})`, right: true }, { label: alt ? `Kosten (${rLabel(alt.reasoning)})` : '–', right: true }, { label: 'Laufzeit', right: true }, { label: 'erwartete Behauptungen', right: true }],
-      est),
+    h('p', { class: 'sub', text: `Jede Variante hat dieselben ${fmt(M.speeches)} Pilotreden (${fmt(M.words)} Wörter) bearbeitet; Tokens und Kosten sind gemessen und auf alle Reden hochgerechnet. Laufzeit bei ${fmt(P.concurrency)} parallelen Anfragen.` }),
+    table('Behauptungen herausziehen – gemessen an denselben Pilotreden, hochgerechnet',
+      [{ label: 'Modell / Einstellung' }, { label: 'je 1.000 Wörter', right: true }, { label: 'Zitate wortgleich', right: true }, { label: 'Pilot', right: true }, { label: 'WP 18–21', right: true }, { label: 'Laufzeit WP 18–21', right: true }, { label: 'pro Monat', right: true }],
+      runRows),
+    h('p', { class: 'note', text: '* claude -p läuft über das Claude-Abo: keine Kosten pro Aufruf, angegeben ist der Gegenwert zu API-Listenpreisen. Grenze sind die Nutzungslimits des Abos. Unterschiedliche Werte „je 1.000 Wörter“ zeigen vor allem, wie fein ein Modell Behauptungen zerlegt.' }),
     h('p', { class: 'note', text: 'Die eigentlichen Kosten des Faktenchecks sind die Prüfstunden: bei rund 2 Minuten je Zahlenbehauptung sind nur Stichproben und ausgewählte Aussagen realistisch. Details: docs/factcheck-plan.md im Quellcode.' }),
 
     h('section', { class: 'box' },

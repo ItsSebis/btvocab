@@ -64,6 +64,7 @@ Global option: `--data-dir <DIR>` (default `data`).
 | `llm compare` | Label the same items with another model; agreement (Cohen's κ) with the default model and the ed8 dictionary; cost and duration estimates for both | `--task topics\|emotions`, `--model <other>`, `--n` (200), `--no-run` |
 | `llm cost` / `llm status` | Cost/duration estimate for a model (full job + monthly updates, from measured tokens and live OpenRouter prices); progress per task and model | `--model`, `--task` |
 | `claims pilot` / `claims estimate` | Fact-check pilot: LLM extraction of checkable claims from a fixed sample of 14 speeches; exact tokens/cost per request; extrapolation to the corpus → `data/claims_pilot.json` (website preview `#/faktencheck`). Plan: [docs/factcheck-plan.md](docs/factcheck-plan.md) | `--model`, `--reasoning` (low), `--concurrency` (8), `--limit` |
+| `claims cli` / `claims verify` | Same pilot via the Claude Code CLI (`claude -p`, Claude subscription), several speeches per call; `verify` = AI verdict suggestions with web search (review aid only) | `--cli-model` (haiku), `--batch` (5), `--n` (6) |
 | `topic-emotion` | ed8 emotion rates per party relative to the average speech on the same topic | `--wahlperiode` (18-21), `--model` |
 
 **LLM setup:** put an OpenRouter key into `data/openrouter_api_key.txt` (or `OPENROUTER_API_KEY`). The free

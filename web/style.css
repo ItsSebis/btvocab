@@ -235,6 +235,7 @@ dl dd { margin: 2px 0 0; color: var(--ink-2); }
 /* fact-check preview (#/faktencheck) */
 .preview-banner { border: 1px dashed var(--ink-2); border-radius: var(--radius); padding: 10px 14px; margin: 0 0 22px; font-size: 14.5px; color: var(--ink-2); }
 .preview-banner b { color: var(--ink); }
+.ai-note { border-left: 3px solid var(--accent); background: var(--surface-alt); border-radius: 0 var(--radius) var(--radius) 0; padding: 10px 14px; margin: 16px 0 0; font-size: 14.5px; max-width: 80ch; }
 .status { display: inline-block; font-size: 12px; font-weight: 650; line-height: 1.5; padding: 1px 9px; border-radius: 999px; border: 1px solid transparent; }
 .st-ok { background: #dff3e4; color: #135c2a; }
 .st-vague { background: #fbefd2; color: #6b4a00; }
@@ -283,3 +284,5 @@ dl dd { margin: 2px 0 0; color: var(--ink-2); }
 .btn:hover { border-color: var(--ink-2); }
 .btn.primary { background: var(--ink); color: var(--surface); border-color: var(--ink); }
 .qmsg { color: var(--pc-spd); font-size: 14px; min-height: 1em; }
+.suggest { border: 1px dashed var(--grid); border-radius: var(--radius); padding: 10px 12px; font-size: 14px; }
+.suggest p { margin: 0 0 6px; overflow-wrap: anywhere; }

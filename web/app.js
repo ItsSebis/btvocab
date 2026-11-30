@@ -671,8 +671,7 @@ async function pageTopics(v, params) {
 const PAGES = {
   '/': [pageOverview, 'Überblick'], '/metriken': [pageMetrics, 'Wortschatz & Stil'], '/woerter': [pageWords, 'Typische Wörter'],
   '/emotionen': [pageTopics, 'Emotionen'],
-  // Preview, not linked in the navigation yet (docs/factcheck-plan.md).
-  '/faktencheck': [async (v) => { current = await pageFactcheck(v, load); }, 'Faktencheck (Vorschau)'],
+  '/faktencheck': [async (v) => { current = await pageFactcheck(v, load); }, 'Faktencheck'],
   '/interaktion': [pageInteraction, 'Zwischenrufe & Beifall'], '/methode': [pageMethod, 'Methode'],
 };
 let lastPath = null;

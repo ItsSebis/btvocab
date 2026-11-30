@@ -82,7 +82,9 @@ Plan: see PLAN.md. Data notes: docs/zenodo-cpp-bt.md.
 - [x] docs/factcheck-plan.md: Tier A/B/C architecture, fact density, pooled government vs opposition comparison (bloc by coalition on the speech date; stratified random review sample for any aggregate), milestones, decisions.
 - [x] `btvocab claims pilot|estimate` (src/claims.rs): 14 fixed speeches × gemini-2.5-flash, reasoning low and none → 28 requests, $0.18 billed. none: 7.8 claims/1k words, $132 for WP 18–21 (≈ 7 h), $0.95/month; low: 17.9/1k, $863. Prompt ≈ 404 + 1.60 tokens/word. llm.rs now records reasoning tokens + exact cost (usage.include).
 - [x] Preview page `#/faktencheck` (web/factcheck.js, not in nav): density by party, gov vs opp pooled, verdict badges on FICTIONAL examples only, real pilot claims all "Ungeprüft", review-queue prototype (localStorage + CSV), cost table, caveats. export copies data/claims_pilot.json → factcheck_pilot.json.
-- [ ] Next (needs Sebi's decisions, docs/factcheck-plan.md §9): prompt v2 + 30 hand-labelled speeches, then full WP 18–21 extraction.
+- Sebi 2026-11-30: named verdicts OK (personal-interest site) with KI-Hinweis (done); no Google FactCheck API key (Tier A via outlet feeds + ClaimReview JSON-LD); page in nav (done); model/backend after tests.
+- [x] `claude -p` backend (src/claudecli.rs; `claims cli --batch N`, `claims verify`): Haiku 5.5 on subscription works; 5 speeches/call recommended (1/call = 3–4 turns, 6× tokens; 14/call loses claims). Tier C web-search suggestions: 2/6 methodically wrong → research aid only. Details docs/factcheck-plan.md §10.
+- [ ] Next: prompt v2 + 30 hand-labelled speeches → choose backend (Gemini none vs Haiku batch5), then full WP 18–21 extraction (resumable, daily slices if via subscription).
 
 ## Next
 - [ ] Historical WP 1–17: implement docs/historical.md plan (oldtext.rs segmenter, validate on WP 18 archive text vs WP 18 XML)

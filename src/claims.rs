@@ -120,6 +120,129 @@ pub fn sample(conn: &Connection) -> Result<Vec<PilotSpeech>> {
     Ok(out)
 }
 
+const BATCH_FORMAT: &str = r#"
+
+INPUT FORMAT: several speeches, each starting with a line "=== <id>". Extract claims for each speech separately (quotes only from that speech). Return one entry per speech, also when it has no claims:
+{"speeches":[{"id":"<id>","claims":[ ...claims as specified above... ]}]}"#;
+
+const BATCH_SCHEMA: &str = r#"{"type":"object","properties":{"speeches":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"claims":{"type":"array","items":{"type":"object","properties":{"q":{"type":"string"},"c":{"type":"string"},"t":{"type":"string","enum":["statistik","historisch","rechtlich","zitat","ereignis","vergleich"]},"num":{"type":"boolean"},"src":{"type":"string"}},"required":["q","c","t","num","src"]}}},"required":["id","claims"]}}},"required":["speeches"]}"#;
+
+/// Pilot via the Claude Code CLI (`claude -p`, subscription): `batch` speeches per call. Usage is
+/// split over the speeches of a call by word share. Stored as model `claude-cli/<model>`,
+/// variant `batch<N>` (column `reasoning`).
+pub fn run_cli(conn: &Connection, data_dir: &Path, model: &str, batch: usize) -> Result<usize> {
+    conn.execute_batch(SCHEMA)?;
+    let (mname, variant) = (format!("claude-cli/{model}"), format!("batch{batch}"));
+    let mut todo = Vec::new();
+    for s in sample(conn)? {
+        let exists: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM claim_pilot WHERE speech_id = ?1 AND model = ?2 AND prompt_version = ?3 AND reasoning = ?4",
+                params![s.id, mname, PROMPT_VERSION, variant],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            todo.push(s);
+        }
+    }
+    let system = format!("{SYSTEM}{BATCH_FORMAT}");
+    let mut done = 0;
+    for chunk in todo.chunks(batch.max(1)) {
+        let user: String = chunk.iter().map(|s| format!("=== {}\n{}\n\n", s.id, user_prompt(s))).collect();
+        let r = crate::claudecli::run(
+            data_dir,
+            &crate::claudecli::CliCall { model, system: &system, user: &user, schema: BATCH_SCHEMA, tools: "", timeout: std::time::Duration::from_secs(1200) },
+        )?;
+        let words: f64 = chunk.iter().map(|s| s.words as f64).sum();
+        let empty = vec![];
+        let got = r.value["speeches"].as_array().unwrap_or(&empty);
+        eprintln!(
+            "  claude -p {model}: {} speeches, {:.0} words → {} in / {} out tokens, {:.1} s, {} turns, ≈ ${:.4} list-price equivalent",
+            chunk.len(), words, r.input_tokens, r.output_tokens, r.seconds, r.turns, r.cost_equiv
+        );
+        for s in chunk {
+            let Some(e) = got.iter().find(|e| e["id"] == s.id.as_str()) else {
+                eprintln!("    {}: missing from the reply — retried on the next run", s.id);
+                continue;
+            };
+            let share = s.words as f64 / words;
+            let reply = serde_json::json!({"claims": e["claims"].clone()});
+            conn.execute(
+                "INSERT INTO claim_pilot VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?9, ?10, ?11)",
+                params![
+                    s.id, mname, PROMPT_VERSION, variant, s.words, (r.input_tokens as f64 * share).round() as i64,
+                    (r.output_tokens as f64 * share).round() as i64, r.cost_equiv * share, r.seconds * share,
+                    reply.to_string(), crate::fetch::now_iso()
+                ],
+            )?;
+            done += 1;
+        }
+    }
+    Ok(done)
+}
+
+const VERIFY_SYSTEM: &str = r#"You assist a human fact-checker. You check factual claims from German Bundestag speeches against official primary sources (Destatis/GENESIS, Bundesagentur für Arbeit, Bundesbank, Eurostat, BAMF, bundeshaushalt.de, gesetze-im-internet.de, bundesverfassungsgericht.de, official government press releases). Use web search; prefer the primary source over news articles.
+
+Judge against the data that was available on the date of the speech (official figures get revised later). Tolerance: the precision the speaker used ("rund", "über", rounding). If you cannot find a reliable source quickly, answer "nicht prüfbar" — never guess. Cite only pages that you actually found in your search results.
+
+Return one result per claim id:
+{"results":[{"id":"<id>","verdict":"bestätigt|ungenau|widerlegt|nicht prüfbar","value":"<what the source says, with reference period>","source_title":"<source>","source_url":"<url>","note":"<one or two neutral German sentences explaining the verdict>"}]}"#;
+
+const VERIFY_SCHEMA: &str = r#"{"type":"object","properties":{"results":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"verdict":{"type":"string","enum":["bestätigt","ungenau","widerlegt","nicht prüfbar"]},"value":{"type":"string"},"source_title":{"type":"string"},"source_url":{"type":"string"},"note":{"type":"string"}},"required":["id","verdict","value","source_title","source_url","note"]}}},"required":["results"]}"#;
+
+/// Tier C test: let `claude -p` (with WebSearch/WebFetch) draft verdict suggestions for the first
+/// `n` numeric claims of the reference run (`ref_model`/`ref_variant`), all in one call.
+/// Suggestions are stored in `claim_suggest` and shown in the review queue — never as verdicts.
+pub fn verify_cli(conn: &Connection, data_dir: &Path, model: &str, ref_model: &str, ref_variant: &str, n: usize) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS claim_suggest (
+            claim_key TEXT NOT NULL, model TEXT NOT NULL, verdict TEXT NOT NULL, value TEXT, source_title TEXT,
+            source_url TEXT, note TEXT, created_at TEXT NOT NULL, PRIMARY KEY (claim_key, model)) WITHOUT ROWID;",
+    )?;
+    let by_id: std::collections::HashMap<String, PilotSpeech> = sample(conn)?.into_iter().map(|s| (s.id.clone(), s)).collect();
+    let mut st = conn.prepare("SELECT speech_id, reply FROM claim_pilot WHERE model = ?1 AND reasoning = ?2 AND prompt_version = ?3 ORDER BY speech_id")?;
+    let rows: Vec<(String, String)> = st.query_map(params![ref_model, ref_variant, PROMPT_VERSION], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+    let mut items = Vec::new();
+    for (sid, reply) in rows {
+        let v: Value = serde_json::from_str(&reply)?;
+        for (k, c) in v["claims"].as_array().cloned().unwrap_or_default().into_iter().enumerate() {
+            if c["num"] == true && by_id.contains_key(&sid) {
+                items.push((format!("{sid}#{k}"), sid.clone(), c));
+            }
+        }
+    }
+    items.sort_by_key(|(key, _, _)| crate::llmjobs::fnv(&format!("verify:{key}")));
+    items.truncate(n);
+    let user: String = items
+        .iter()
+        .map(|(key, sid, c)| {
+            let s = &by_id[sid];
+            format!("id: {key}\nRede: {} ({}), {}\nZitat: {}\nBehauptung: {}\n\n", s.speaker, s.party, s.date, c["q"].as_str().unwrap_or(""), c["c"].as_str().unwrap_or(""))
+        })
+        .collect();
+    let r = crate::claudecli::run(
+        data_dir,
+        &crate::claudecli::CliCall { model, system: VERIFY_SYSTEM, user: &user, schema: VERIFY_SCHEMA, tools: "WebSearch,WebFetch", timeout: std::time::Duration::from_secs(1800) },
+    )?;
+    eprintln!(
+        "claude -p {model} verify: {} claims → {} in / {} out tokens, {} web searches, {} turns, {:.0} s, ≈ ${:.4} list-price equivalent",
+        items.len(), r.input_tokens, r.output_tokens, r.web_searches, r.turns, r.seconds, r.cost_equiv
+    );
+    let mname = format!("claude-cli/{model}");
+    for res in r.value["results"].as_array().cloned().unwrap_or_default() {
+        let key = res["id"].as_str().unwrap_or("");
+        if let Some((_, _, c)) = items.iter().find(|(k, _, _)| k == key) {
+            println!("- {}\n  {} | {} | {}\n  {}", c["c"].as_str().unwrap_or(""), res["verdict"], res["value"], res["source_url"], res["note"]);
+            conn.execute(
+                "INSERT OR REPLACE INTO claim_suggest VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![key, mname, res["verdict"].as_str(), res["value"].as_str(), res["source_title"].as_str(), res["source_url"].as_str(), res["note"].as_str(), crate::fetch::now_iso()],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 fn user_prompt(s: &PilotSpeech) -> String {
     format!(
         "Rede im Deutschen Bundestag, {} ({}. Wahlperiode), {} ({}). Tagesordnungspunkt: {}\n\n{}",
@@ -264,7 +387,11 @@ pub fn estimate(conn: &Connection, model: &str, reasoning: &str, concurrency: f6
             .cloned()
             .unwrap_or_default()
             .into_iter()
-            .map(|mut c| {
+            .enumerate()
+            .map(|(k, mut c)| {
+                if let Some(sg) = suggestion(conn, &format!("{id}#{k}")) {
+                    c["suggest"] = sg;
+                }
                 let q = norm(c["q"].as_str().unwrap_or(""));
                 let verbatim = !q.is_empty() && text.contains(&q);
                 n_verbatim += usize::from(verbatim);
@@ -312,7 +439,8 @@ pub fn estimate(conn: &Connection, model: &str, reasoning: &str, concurrency: f6
     for sc in scopes(conn)? {
         let tin = sc.speeches * pin_a + sc.words * pin_b;
         let tout = sc.speeches * out_a + sc.words * out_b;
-        let cost = tin * p_in + tout * p_out;
+        // No OpenRouter list price (e.g. claude-cli): measured (equivalent) cost per word.
+        let cost = if price.is_some() { tin * p_in + tout * p_out } else { tcost.unwrap_or(0.0) / tw * sc.words };
         let secs = (sc.speeches * sec_a + sc.words * sec_b).max(0.0) / concurrency;
         let claims = sc.words / 1000.0 * density;
         println!(
@@ -354,11 +482,24 @@ pub fn estimate(conn: &Connection, model: &str, reasoning: &str, concurrency: f6
     }))
 }
 
-/// Reasoning settings measured for `model`.
-pub fn reasoning_runs(conn: &Connection, model: &str) -> Result<Vec<String>> {
+/// Tier C suggestion for a claim (from `claims verify`), if any.
+fn suggestion(conn: &Connection, key: &str) -> Option<Value> {
+    conn.query_row(
+        "SELECT model, verdict, value, source_title, source_url, note FROM claim_suggest WHERE claim_key = ?1 ORDER BY created_at DESC LIMIT 1",
+        [key],
+        |r| {
+            Ok(json!({"model": r.get::<_, String>(0)?, "verdict": r.get::<_, String>(1)?, "value": r.get::<_, Option<String>>(2)?,
+                      "source_title": r.get::<_, Option<String>>(3)?, "source_url": r.get::<_, Option<String>>(4)?, "note": r.get::<_, Option<String>>(5)?}))
+        },
+    )
+    .ok()
+}
+
+/// All measured (model, variant) runs of the current prompt version.
+pub fn runs(conn: &Connection) -> Result<Vec<(String, String)>> {
     conn.execute_batch(SCHEMA)?;
-    let mut st = conn.prepare("SELECT DISTINCT reasoning FROM claim_pilot WHERE model = ?1 AND prompt_version = ?2 ORDER BY 1")?;
-    Ok(st.query_map(params![model, PROMPT_VERSION], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+    let mut st = conn.prepare("SELECT DISTINCT model, reasoning FROM claim_pilot WHERE prompt_version = ?1 ORDER BY 1, 2")?;
+    Ok(st.query_map([PROMPT_VERSION], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
 }
 
 fn human(secs: f64) -> String {

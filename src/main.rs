@@ -4,6 +4,7 @@
 
 mod analyze;
 mod claims;
+mod claudecli;
 mod comments;
 mod db;
 mod dip;
@@ -248,6 +249,26 @@ enum ClaimsCmd {
     },
     /// Only recompute estimates and claims_pilot.json from stored pilot results (no API calls).
     Estimate,
+    /// Run the pilot through the Claude Code CLI (`claude -p`, uses the Claude subscription):
+    /// several speeches per call. Results are stored as model `claude-cli/<model>`, variant
+    /// `batch<N>`; estimate them with `claims estimate --model claude-cli/<model> --reasoning batch<N>`.
+    Cli {
+        /// Claude model alias or id for `claude --model`.
+        #[arg(long = "cli-model", default_value = "haiku")]
+        cli_model: String,
+        /// Speeches per call.
+        #[arg(long, default_value_t = 5)]
+        batch: usize,
+    },
+    /// Tier C test: `claude -p` with web search drafts verdict suggestions for numeric claims of the
+    /// reference run (--model / --reasoning), all in one call. Suggestions only (table claim_suggest).
+    Verify {
+        #[arg(long = "cli-model", default_value = "haiku")]
+        cli_model: String,
+        /// Number of numeric claims.
+        #[arg(long, default_value_t = 6)]
+        n: usize,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -499,16 +520,29 @@ fn main() -> Result<()> {
             let mut conn = db::open(&db::db_path(&cli.data_dir))?;
             analyze::compute(&mut conn)?;
             let model = model.unwrap_or_else(llm::default_model);
-            if let ClaimsCmd::Pilot { limit } = cmd {
-                let mut client = llm_client(&cli.data_dir, 1.0, &reasoning)?;
-                let n = claims::run(&conn, &mut client, &model, &reasoning, limit)?;
-                eprintln!("claims pilot: {n} new requests");
-            }
+            let (model, reasoning) = match cmd {
+                ClaimsCmd::Pilot { limit } => {
+                    let mut client = llm_client(&cli.data_dir, 1.0, &reasoning)?;
+                    let n = claims::run(&conn, &mut client, &model, &reasoning, limit)?;
+                    eprintln!("claims pilot: {n} new requests");
+                    (model, reasoning)
+                }
+                ClaimsCmd::Cli { cli_model, batch } => {
+                    let n = claims::run_cli(&conn, &cli.data_dir, &cli_model, batch)?;
+                    eprintln!("claims cli: {n} speeches labelled");
+                    (format!("claude-cli/{cli_model}"), format!("batch{batch}"))
+                }
+                ClaimsCmd::Estimate => (model, reasoning),
+                ClaimsCmd::Verify { cli_model, n } => {
+                    claims::verify_cli(&conn, &cli.data_dir, &cli_model, &model, &reasoning, n)?;
+                    (model, reasoning)
+                }
+            };
             let mut v = claims::estimate(&conn, &model, &reasoning, concurrency)?;
-            // Other reasoning settings measured on the same speeches: estimates only (for comparison).
+            // Other models / settings measured on the same speeches: estimates only (for comparison).
             let mut alt = Vec::new();
-            for r in claims::reasoning_runs(&conn, &model)?.into_iter().filter(|r| *r != reasoning) {
-                let mut a = claims::estimate(&conn, &model, &r, concurrency)?;
+            for (m, r) in claims::runs(&conn)?.into_iter().filter(|(m, r)| !(*m == model && *r == reasoning)) {
+                let mut a = claims::estimate(&conn, &m, &r, concurrency)?;
                 if let Some(o) = a.as_object_mut() {
                     o.remove("speeches");
                     o.remove("system_prompt");

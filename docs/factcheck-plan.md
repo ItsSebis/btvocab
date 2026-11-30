@@ -108,11 +108,14 @@ Storage (new tables, same pattern as `llm_label`):
 ## 5. Verdicts: three tiers
 
 ### Tier A — professional fact-checks (ClaimReview)
-- **Discovery:** Google Fact Check Tools API `claims:search` (free key; parameters `query`,
-  `languageCode=de`, `reviewPublisherSiteFilter`, `maxAgeDays`, paging) per MdB surname and per
-  outlet (correctiv.org, dpa-factchecking.com, br.de/nachrichten/faktenfuchs, tagesschau.de/faktenfinder,
-  faktencheck.afp.com); plus outlet RSS feeds for items without ClaimReview markup.
-  ClaimReview gives `claimant`, `claimDate`, `text`, `textualRating`, `url`, `publisher`.
+- **Discovery (decided 2026-11-30: no Google API key):** each outlet's own feeds and archive pages —
+  CORRECTIV.Faktencheck, dpa-Faktencheck, BR24 #Faktenfuchs, tagesschau faktenfinder, AFP Faktencheck.
+  Fetch the RSS/sitemap incrementally (polite rate, cache by URL), then read the **ClaimReview JSON-LD**
+  embedded in each article (`<script type="application/ld+json">`, schema.org `ClaimReview`: `claimReviewed`,
+  `itemReviewed.author` = claimant, `itemReviewed.datePublished`, `reviewRating.alternateName`, `url`). Articles
+  without markup: keep only those whose title/teaser names an MdB, extract claimant/claim/rating with the
+  LLM backend (§10), mark as "unstrukturiert". Filter early: claimant must match an MdB name and the article
+  must mention "Bundestag"/"Plenum"/"Rede".
 - **Linking to speeches:** claimant → MdB via Stammdaten names (incl. name variants);
   candidate speeches of that person within claimDate ± 14 days; score = fuzzy quote similarity
   (normalised tokens) between the ClaimReview text and each speech sentence; top candidate → LLM
@@ -207,11 +210,56 @@ whatever is in `build/site`, so it is reachable by URL once deployed.
 5. Publish reviewed claims and sample-based aggregates; correction process live.
 6. Optional: historical WPs (≈ $427), Tier C triage.
 
-## 9. Decisions needed (Sebi)
+## 9. Decisions (Sebi, 2026-11-30)
 
-- Publish individual verdicts about named MPs at all (needs review time, two reviewers for
-  *widerlegt*, a contact/correction address)? Or fact density + Tier A links only?
-- Budget: ≈ $132 for WP 18–21 extraction (+ ≈ $1/month); historical ≈ $430 more.
-- Reasoning `none` (cheap, coarser claims) vs `low` (6.5× cost, finer split) — decide after milestone 1.
-- Google Fact Check Tools API key (free).
-- Link the page in the navigation now (fact density only) or after the first reviewed claims?
+- **Named verdicts: yes.** The site is mainly for personal interest, not a broad public. Verdicts may
+  name MPs; the page carries a **KI-Hinweis** (done). Kept: verdicts only by humans with a source.
+- Model / reasoning / backend: **decide after the tests** (§3 validation, §10 claude -p comparison).
+- **No Google Fact Check Tools API key** → Tier A from outlet feeds + ClaimReview JSON-LD (§5).
+- **Page linked in the navigation** (done).
+- Open: budget for the full WP 18–21 run (≈ $132 via OpenRouter, or subscription via §10).
+
+## 10. Backend test: `claude -p` with Haiku (Claude subscription)
+
+Sebi's idea (2026-11-30): use the Claude Code CLI in headless mode as the LLM backend, so long runs are
+covered by the subscription instead of per-token billing. Implemented in `src/claudecli.rs`:
+`claude -p --model haiku --output-format json --system-prompt … --json-schema … --tools "" --strict-mcp-config
+--no-session-persistence --setting-sources ""`, run in an empty folder (`data/claude-cli/`). Our system prompt
+replaces Claude Code's (overhead ≈ 650 tokens). `--bare` is not usable (it disables subscription login).
+Model behind the alias: `claude-haiku-5-5`. Commands: `btvocab claims cli --batch N`, `btvocab claims verify`.
+
+### Extraction, same 14 speeches (measured; "cost" = API list-price equivalent, nothing billed)
+
+| Variant | Calls | Tokens in / out | Equiv. cost | Time (sequential) | Claims / 1,000 words | Verbatim | Numeric |
+|---|---|---|---|---|---|---|---|
+| Haiku, 1 speech per call | 14 | 243k / 80k | $0.064 | 303 s | 12.1 | 96 % | 38 % |
+| Haiku, 5 per call | 3 | 41k / 36k | $0.025 | 124 s | 9.4 | 99 % | 46 % |
+| Haiku, 14 per call | 1 | 37k / 27k | $0.021 | 93 s | 7.7 | 97 % | 49 % |
+| Gemini 2.5 Flash, none (OpenRouter, billed) | 14 | 21k / 8k | $0.026 | 38 s | 7.8 | 99 % | 44 % |
+
+Findings:
+- **Works**: valid structured JSON in every call, quotes almost always verbatim, all speeches of a batch returned.
+- **One speech per call is wasteful**: structured output needs 3–4 turns (schema retries), and each turn re-sends
+  the conversation → ≈ 6× the input tokens. From 5 speeches per call on it is 2 turns.
+- **Large batches lose claims**: 12.1 → 9.4 → 7.7 per 1,000 words for 1 → 5 → 14 speeches per call (the model
+  gets terser per speech). **Recommended: 5 speeches per call**, then validate recall on the hand-labelled set (§3).
+- Extrapolated to WP 18–21 at 5 per call: ≈ 200 M input + 176 M output tokens (≈ $123 at API list price),
+  ≈ 7 days sequential, ≈ 21 h at 8 parallel processes. **Unknown: whether the subscription's usage limits
+  allow this volume** — run it as a resumable job in daily slices and watch `/usage`. Monthly updates
+  (≈ 730 speeches ≈ 150 calls) are small. Check that this kind of automated use fits the subscription terms.
+- Throughput: ≈ 75 words/s per process (Gemini via OpenRouter ≈ 250 words/s).
+
+### Tier C test: verdict suggestions with web search (6 numeric claims, one call)
+
+`btvocab claims verify`: Haiku with WebSearch/WebFetch, 10 turns, 53 s, 46k in / 7k out (≈ $0.085 equivalent).
+Results (speech of 9 Oct 2025 on Syria, manually reviewed):
+- Useful: it found relevant figures (SOHR, UNHCR) and wrote clear notes; "nicht prüfbar" when a part was unsourced.
+- **2 of 6 suggestions methodically wrong**: Turkey "3.1 million" rated *widerlegt* with figures from
+  Nov/Dec 2025 (after the speech; violates the vintage rule), and the "Assad fell in Dec 2024" claim was
+  "confirmed" with evidence that belongs to the next claim. Sources mostly secondary (Wikipedia, news).
+- Consequence: Tier C stays a **research aid in the review queue** (shown as "KI-Vorschlag", never as a
+  verdict). Prompt v2 for Tier C: put the speech date first and reject sources published after it, one
+  claim per call or strict per-id evidence, require primary sources from the catalogue (§5).
+- Note: the CLI reports `web_search_requests = 0` although sources were fetched (Claude Code's own
+  WebSearch/WebFetch tools are not counted as server tools); count turns instead.
+
