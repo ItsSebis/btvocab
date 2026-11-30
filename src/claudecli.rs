@@ -157,3 +157,151 @@ fn snippet(s: &str) -> String {
     let s = s.trim();
     if s.chars().count() > 300 { format!("{}…", s.chars().take(300).collect::<String>()) } else { s.to_string() }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Mutex, MutexGuard};
+
+    /// Serialises tests that set process-global env vars.
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    const FAKE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-claude.sh");
+    const SCHEMA: &str = r#"{"type":"object"}"#;
+
+    /// Takes the env lock, points the CLI at the fake script in `mode`, and clears the other knobs.
+    fn fake_env(mode: &str) -> MutexGuard<'static, ()> {
+        let guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            std::env::set_var("BTVOCAB_CLAUDE_BIN", FAKE);
+            std::env::set_var("FAKE_CLAUDE_MODE", mode);
+            for k in ["FAKE_CLAUDE_OUTPUT", "FAKE_CLAUDE_COST", "FAKE_CLAUDE_SLEEP", "FAKE_CLAUDE_LOG"] {
+                std::env::remove_var(k);
+            }
+        }
+        guard
+    }
+
+    /// A fresh temp data dir, removed on drop.
+    struct TempDir(std::path::PathBuf);
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let d = std::env::temp_dir().join(format!("btvocab-claudecli-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&d).unwrap();
+            TempDir(d)
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn call(timeout: Duration) -> CliCall<'static> {
+        CliCall { model: "claude-haiku-5-5", system: "sys", user: "hello", schema: SCHEMA, tools: "", timeout }
+    }
+
+    #[test]
+    fn parse_limit_observed_message() {
+        let l = parse_limit("You've hit your 5-hour limit · resets 11:10am (UTC)").unwrap();
+        assert_eq!(l.message, "You've hit your 5-hour limit · resets 11:10am (UTC)");
+        assert_eq!(l.reset.as_deref(), Some("11:10am (UTC)"));
+    }
+
+    #[test]
+    fn parse_limit_without_reset() {
+        let l = parse_limit("You've hit your 5-hour limit").unwrap();
+        assert_eq!(l.message, "You've hit your 5-hour limit");
+        assert_eq!(l.reset, None);
+    }
+
+    #[test]
+    fn parse_limit_weekly_variant() {
+        let l = parse_limit("You've hit your weekly limit · resets Mon 9am (Europe/Berlin)").unwrap();
+        assert_eq!(l.message, "You've hit your weekly limit · resets Mon 9am (Europe/Berlin)");
+        assert_eq!(l.reset.as_deref(), Some("Mon 9am (Europe/Berlin)"));
+    }
+
+    #[test]
+    fn parse_limit_unrelated_text_is_none() {
+        assert_eq!(parse_limit("All 12 tests passed"), None);
+        assert_eq!(parse_limit("You hit your head on the door"), None);
+        assert_eq!(parse_limit(""), None);
+    }
+
+    #[test]
+    fn parse_limit_multiline_takes_only_limit_line() {
+        let text = "starting up\nYou've hit your 5-hour limit · resets 3am (Europe/Berlin)\nbye";
+        let l = parse_limit(text).unwrap();
+        assert_eq!(l.message, "You've hit your 5-hour limit · resets 3am (Europe/Berlin)");
+        assert_eq!(l.reset.as_deref(), Some("3am (Europe/Berlin)"));
+    }
+
+    #[test]
+    fn run_ok_parses_reply() {
+        let _g = fake_env("ok");
+        unsafe { std::env::set_var("FAKE_CLAUDE_COST", "0.25") };
+        let dir = TempDir::new("ok");
+        let r = run(&dir.0, &call(Duration::from_secs(20))).unwrap();
+        assert_eq!(r.value, serde_json::json!({"claims": []}));
+        assert_eq!(r.input_tokens, 150);
+        assert_eq!(r.output_tokens, 50);
+        assert!((r.cost_equiv - 0.25).abs() < 1e-9, "cost {}", r.cost_equiv);
+        assert_eq!(r.turns, 1);
+        assert_eq!(r.model_ids, "claude-haiku-5-5");
+    }
+
+    #[test]
+    fn run_limit_json_is_limit_hit() {
+        let _g = fake_env("limit");
+        let dir = TempDir::new("limit");
+        let err = run(&dir.0, &call(Duration::from_secs(20))).err().expect("should fail");
+        let l = limit_hit(&err).expect("usage limit");
+        assert_eq!(l.message, "You've hit your 5-hour limit · resets 11:10am (UTC)");
+        assert_eq!(l.reset.as_deref(), Some("11:10am (UTC)"));
+    }
+
+    #[test]
+    fn run_limit_text_is_limit_hit() {
+        let _g = fake_env("limit-text");
+        let dir = TempDir::new("limit-text");
+        let err = run(&dir.0, &call(Duration::from_secs(20))).err().expect("should fail");
+        let l = limit_hit(&err).expect("usage limit");
+        assert_eq!(l.message, "You've hit your 5-hour limit · resets 3am (Europe/Berlin)");
+        assert_eq!(l.reset.as_deref(), Some("3am (Europe/Berlin)"));
+    }
+
+    #[test]
+    fn run_bad_json_is_plain_error() {
+        let _g = fake_env("bad-json");
+        let dir = TempDir::new("bad-json");
+        let err = run(&dir.0, &call(Duration::from_secs(20))).err().expect("should fail");
+        assert!(limit_hit(&err).is_none(), "must not be a limit: {err:#}");
+        assert!(format!("{err:#}").contains("no JSON result"), "{err:#}");
+    }
+
+    #[test]
+    fn run_api_error_is_plain_error() {
+        let _g = fake_env("error");
+        let dir = TempDir::new("error");
+        let err = run(&dir.0, &call(Duration::from_secs(20))).err().expect("should fail");
+        assert!(limit_hit(&err).is_none(), "must not be a limit: {err:#}");
+        assert!(format!("{err:#}").contains("claude -p failed"), "{err:#}");
+    }
+
+    #[test]
+    fn run_times_out_slow_cli() {
+        let _g = fake_env("slow");
+        unsafe { std::env::set_var("FAKE_CLAUDE_SLEEP", "5") };
+        let dir = TempDir::new("slow");
+        let err = run(&dir.0, &call(Duration::from_secs(1))).err().expect("should time out");
+        assert!(format!("{err:#}").contains("timed out"), "{err:#}");
+        assert!(limit_hit(&err).is_none());
+    }
+
+    #[test]
+    fn version_reads_fake_cli() {
+        let _g = fake_env("ok");
+        assert_eq!(version().unwrap(), "9.9.9 (Claude Code)");
+    }
+}
