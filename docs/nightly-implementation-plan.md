@@ -55,6 +55,39 @@ Smaller points:
   prompt version, faith model, check model and check version. `job.version` stores a short tag
   (`x2`, `f1`, `c9`). Phase 0 only changes this row.
 
+## 0a. Speed: quota per unit, not wall-clock
+
+At $10 a night the sequential work finishes in about 4–5 of the 9 hours. The limit is quota per
+unit of work. Measured inputs:
+
+- Haiku extraction, prompt v1 batch5, 29 speeches, 17.6k words: 77k input and 82k output tokens,
+  so about 4.6 output tokens per speech word. Output dominates the cost.
+- Check v5: 66k input and 4.3k output tokens per claim, 10 turns, $0.063, 49 s.
+
+Changes this plan makes (Sebi agreed, 2026-11-30):
+
+1. **Extraction prompt v3, a compact output (phase 0):**
+   - Sentences are numbered in the input (`[12] …`), and the model returns `"s":[12]` instead of
+     copying the quote. We rebuild `q` from the speech text, so misquotes become impossible.
+   - `src` is dropped, because the checker searches for sources anyway.
+   - Keys are short, and v2's atomic claims and period fields stay.
+   - Expected gain: about 40–60 % lower extraction cost (WP 18–21 in about 25–30 nights instead
+     of 50).
+   - It is scored in the same `claims gold-eval` as v1 and v2, so it adds no extra step. Claim
+     keys stay `{speech_id}#{index}`.
+2. **Adaptive calibration (M6):**
+   - After a night without a limit hit, the budget rises by 50 % (night and weekly cap together).
+   - After a hit, it drops to 75 % of that night's spend and freezes for 3 nights.
+   - The weekly cap is never raised above a hard ceiling in `night_config` (default $150), which
+     protects daytime use.
+3. **Auto-parallel (M4):** `--jobs auto` runs 2 parallel jobs when (budget left) ÷ (median cost
+   per hour at 1 job) > (hours left in the window), and nobody is active. Otherwise it runs 1.
+4. **Check reuse for repeated claims (M9, later).**
+5. **Check depth cap (M10, only after an A/B test).**
+
+Not done: regex pre-filters on speeches or sentences. They are cheap, but they drop legal and
+historical claims and would bias fact density.
+
 ## 1. Milestones
 
 Each milestone ends with `cargo test` green, a PROGRESS.md entry and a commit. "Delegate" follows
@@ -129,6 +162,8 @@ their thread pool. Results go into the same tables in the same row format.
   pause and its duration in a `night_pause` table, which the admin page shows.
 - SIGTERM (from systemd `RuntimeMaxSec`): finish writing the current job's result, then exit with
   `stop_reason=window_end`.
+- `--jobs auto` (§0a.3). This becomes the default once calibration shows 2 parallel jobs don't
+  cause limit hits.
 - `--dry-run` prints the jobs it would take, in order, until the simulated budget is used up,
   using the median cost per stage.
 - Tests, with the fake CLI and fake clock:
@@ -148,10 +183,13 @@ their thread pool. Results go into the same tables in the same row format.
 - First smoke test: `night run --until <now+20min> --budget 0.5` by hand during the day, with
   `pause-when-active` on, to see that it pauses while this session is open.
 
-### M6: calibration week (spec §5.4)
+### M6: adaptive calibration (replaces the fixed week in spec §5.4)
 
-Runs for 7 nights. After that `night_config` holds the budget and weekly cap, and PROGRESS.md
-records the numbers.
+- The runner adjusts `night_config` itself after each night (§0a.2) and logs every change in
+  `night_config_log` (old → new, reason), which the admin page shows.
+- Done when the budget has been stable for 3 nights, there was no daytime limit hit, and the
+  numbers are in PROGRESS.md. Expected time: about 3–4 nights instead of 7.
+- `night config --freeze` turns the automatic adjustment off.
 
 ### M7: admin page, progress view
 
@@ -172,12 +210,35 @@ records the numbers.
 - Quality panel: AI-vs-human agreement per confidence bucket.
 - Test: the review merge in the alpha export.
 
+### M9: reuse checks for repeated claims
+
+- A claim fingerprint is the normalised claim text (`claims::norm`), plus the reference period,
+  plus the numbers it contains (`claimaudit::numbers`).
+- Before a check job is queued, look for an existing check with the same fingerprint where:
+  - its sources were published on or before the new speech's date
+  - its audited confidence is at least the site gate
+- If one exists, the claim gets a `claim_check` row with `reused_from = <claim_key>` and costs
+  $0. The admin page shows reuse separately, and reviews propagate to all claims that share the
+  fingerprint.
+- Measure first: the duplicate rate on the first about 2,000 extracted speeches. Build only if it
+  is at least 10 %.
+
+### M10: check depth cap (A/B first)
+
+- A/B on the 121 alpha claims, comparing the current settings with `--max-turns 12`. The cap
+  becomes the default only if the evidence rate and audited confidence stay within the noise seen
+  between replicates (v5 vs v8: 76 % vs 58 %, so use at least 2 replicates per arm) and cost per
+  claim drops by 25 % or more.
+- Also test sorting the sample so numeric claims come first, within each stratum (the order stays
+  random within each group).
+
 ## 2. Order and dependencies
 
 ```
 M1 → M2 → M3 → M4 → M5 → M6 (7 nights)
                  ↘ M7 → M8      (can be built during M6)
-Phase 0 (gold labels, date rule, check v9) — Sebi; blocks M6's *real* backlog, not M1–M5
+Phase 0 (extraction v3 written by me → gold labels + gold-eval v1/v2/v3, date rule, check v9) — Sebi labels; blocks the *real* backlog, not M1–M5
+M9 after ≈ 2,000 speeches extracted; M10 any time (≈ $15 equivalent for the A/B)
 ```
 
 M1–M5 can be built before phase 0 is done, because versions are data in `night_config`.
