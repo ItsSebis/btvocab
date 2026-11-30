@@ -92,6 +92,7 @@ Plan: see PLAN.md. Data notes: docs/zenodo-cpp-bt.md.
 - [x] Sonnet subagent: docs/decision-models.md (fast cheap models; prices verified from OpenRouter, quality not).
 - [x] Alpha check done (100 calls); spot check found 4/5 "widerlegt" caused by extraction drift → faithfulness gate `claims faithful` (Haiku, no tools, $0.03); 28 claims shown on #/faktencheck, warnings for failed ones. Plan §12.
 - [ ] Spec: docs/nightly-factcheck-spec.md (night runner via claude -p, 01–10 h, configurable budget, queue, local admin page with progress + review sorted by confidence asc). Decisions made (§10); next: phase 0 (gold labels, date rule).
+- [ ] Implementation plan: docs/nightly-implementation-plan.md (M1 plumbing → M2 per-job refactor → M3 queue → M4 runner → M5 systemd → M6 calibration → M7/M8 admin). Open: calibrate before phase 0? (my rec: yes).
 - [ ] OPEN (Sebi): truth vs "could have known" — my proposal: verdict = truth for the claim's ref_period with best current data (later publications allowed), plus note "damals belegbar"; then check prompt v9 + audit by data period.
 - [ ] Next: prompt v2 + 30 hand-labelled speeches → choose backend (Gemini none vs Haiku batch5), then full WP 18–21 extraction (resumable, daily slices if via subscription).
 
