@@ -1335,7 +1335,7 @@ mod tests {
 
     // --- per-job functions with a fake `claude` binary ----------------------------------------
 
-    static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    use crate::claudecli::tests::ENV_LOCK as ENV;
 
     /// Run `f` with BTVOCAB_CLAUDE_BIN = the fake CLI printing `output` (or `raw`) and a temp data dir.
     fn with_fake<T>(output: &str, raw: &str, f: impl FnOnce(&Path) -> T) -> T {

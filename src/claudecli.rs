@@ -159,12 +159,13 @@ fn snippet(s: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::{Mutex, MutexGuard};
 
     /// Serialises tests that set process-global env vars.
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
+    /// Shared by every test module that sets env vars (claims tests too).
+    pub(crate) static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     const FAKE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-claude.sh");
     const SCHEMA: &str = r#"{"type":"object"}"#;
