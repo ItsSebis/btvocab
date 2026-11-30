@@ -6,8 +6,9 @@ After=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=%h/projects/btvocab
-# Labels only what is still missing; waits through rate limits (free models: hours per day).
-ExecStart=%h/projects/btvocab/target/release/btvocab llm run
+Environment=BTVOCAB_LLM_MODEL=google/gemini-2.5-flash
+# Labels only what is still missing; waits through rate limits.
+ExecStart=%h/projects/btvocab/target/release/btvocab llm run --model google/gemini-2.5-flash
 Restart=on-failure
 RestartSec=900
 Nice=15
