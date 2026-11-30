@@ -90,3 +90,12 @@ dark `#efefef`/`#9c9c9c`; grid light `#e7e7e7`, dark `#303030`.
 
 New Wahlperioden (e.g. WP 1–17 later) appear automatically; never hardcode WP lists or parties
 (use `party_order` for ordering, unknown parties appended alphabetically with a neutral grey).
+
+## Admin page (local, nightly queue)
+
+`btvocab admin [--port 8787]` serves the progress view (status, progress per stage × WP, nights, queue,
+quality, config form, "Rede prüfen lassen") on `http://127.0.0.1:8787/`. It binds to 127.0.0.1 only and has
+no auth; the Host header must be `127.0.0.1:<port>` / `localhost:<port>` and POSTs need
+`Content-Type: application/json`. From another machine: `ssh -L 8787:127.0.0.1:8787 host`, then open
+`http://localhost:8787/`. Sources: `web/admin/` (embedded with `include_str!`, plus `lib.js`, `theme.js`,
+`style.css` of the site); API: `GET /api/status`, `GET|POST /api/config`, `POST /api/requeue`, `POST /api/request`.

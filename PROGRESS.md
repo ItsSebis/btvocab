@@ -102,6 +102,8 @@ Plan: see PLAN.md. Data notes: docs/zenodo-cpp-bt.md.
 - [ ] OPEN (Sebi): truth vs "could have known" — my proposal: verdict = truth for the claim's ref_period with best current data (later publications allowed), plus note "damals belegbar"; then check prompt v9 + audit by data period.
 - [ ] Next: prompt v2 + 30 hand-labelled speeches → choose backend (Gemini none vs Haiku batch5), then full WP 18–21 extraction (resumable, daily slices if via subscription).
 
+- M7 done (2026-11-30): `btvocab admin` local admin page (src/admin.rs, web/admin/): progress, nights, queue, quality, config form, manual requests. Review view = M8.
+
 ## Next
 - [ ] Historical WP 1–17: implement docs/historical.md plan (oldtext.rs segmenter, validate on WP 18 archive text vs WP 18 XML)
 - [ ] Historical WPs 1–17: plan in docs/historical.md (structured XML exists for WP 18 on dserver → fetched, 245 protocols). Archives pp01–pp18 downloaded (data/raw/archive, 582 MB). Old notes: `fetch --archive` downloads pp01..pp18.zip from opendata list (`https://www.bundestag.de/ajax/filterlist/de/services/opendata/488214-488214?limit=50&noFilterSet=true`, hrefs `resource/blob/<id>/ppNN.zip`); old format = plain text in one tag → needs text-based speaker segmentation (Zenodo has WP18 speeches; WP1–17 only full protocols). Plan the parser as a second `ProtocolSource`.

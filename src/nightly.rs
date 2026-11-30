@@ -166,10 +166,10 @@ impl Config {
         format!("c{}-{}-x{}", self.check_version, self.check_model, self.prompt_version)
     }
 
-    fn faith_model_name(&self) -> String {
+    pub(crate) fn faith_model_name(&self) -> String {
         format!("claude-cli/{}", self.faith_model)
     }
-    fn check_model_name(&self) -> String {
+    pub(crate) fn check_model_name(&self) -> String {
         format!("claude-cli/{}", self.check_model)
     }
 }
@@ -258,17 +258,17 @@ impl std::fmt::Display for EnqueueStats {
     }
 }
 
-struct Elig {
-    id: String,
-    wp: i64,
-    party: String,
-    date: String,
-    week: String,
+pub(crate) struct Elig {
+    pub(crate) id: String,
+    pub(crate) wp: i64,
+    pub(crate) party: String,
+    pub(crate) date: String,
+    pub(crate) week: String,
 }
 
 /// Same filter as `claims::latest()` (population, MPs, not fraktionslos, 300–2500 words, parties
 /// with ≥ 100 speeches in that WP), for the backlog WPs.
-fn eligible(conn: &Connection) -> Result<Vec<Elig>> {
+pub(crate) fn eligible(conn: &Connection) -> Result<Vec<Elig>> {
     let wps = BACKLOG_WPS.iter().map(|w| w.to_string()).collect::<Vec<_>>().join(",");
     let sql = format!(
         "SELECT s.id, s.wahlperiode, s.party, s.date, strftime('%G-%V', s.date)
@@ -288,7 +288,7 @@ fn eligible(conn: &Connection) -> Result<Vec<Elig>> {
 }
 
 /// Speeches with an extraction of the configured pipeline, with their claim count.
-fn extracted(conn: &Connection, cfg: &Config) -> Result<HashMap<String, i64>> {
+pub(crate) fn extracted(conn: &Connection, cfg: &Config) -> Result<HashMap<String, i64>> {
     let p = cfg.pipeline();
     let mut st = conn.prepare(
         "SELECT speech_id, COALESCE(json_array_length(reply, '$.claims'), 0) FROM claim_pilot
@@ -803,7 +803,7 @@ pub fn status(conn: &Connection) -> Result<Value> {
     Ok(json!({"config": config_json(&cfg), "counts": counts, "nights": nights, "failed": failed, "sample": sample, "eta": eta}))
 }
 
-fn config_json(c: &Config) -> Value {
+pub(crate) fn config_json(c: &Config) -> Value {
     json!({
         "until": c.until_hhmm, "budget": c.budget, "weekly_cap": c.weekly_cap, "weekly_ceiling": c.weekly_ceiling,
         "check_share": c.check_share, "pause_when_active": c.pause_when_active, "jobs": c.jobs, "frozen": c.frozen,
