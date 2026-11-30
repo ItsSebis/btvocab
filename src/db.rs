@@ -119,7 +119,12 @@ pub fn open(path: &Path) -> Result<Connection> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
-    let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let mut conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+    // Transactions take the write lock at BEGIN: a deferred one that reads, then writes after
+    // another process committed fails at once with SQLITE_BUSY_SNAPSHOT (517) — busy_timeout
+    // cannot help there. Night runner, its worker threads, update.sh and the admin page write
+    // concurrently.
+    conn.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
     // busy_timeout 5 min: the daily update (07:30, inside the night window) holds write locks for
     // longer than seconds (metrics recompute); a night job or check run must wait rather than lose
     // an already-paid LLM result to "database is locked".

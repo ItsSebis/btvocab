@@ -179,7 +179,8 @@ pub fn live(conn: &Connection, now: &jiff::ZonedDateTime) -> Result<Value> {
         let (rate, source) = if done_run >= 3 && active_h > 0.05 {
             (done_run as f64 / active_h, "live")
         } else {
-            (3600.0 / secs[i].max(1.0) * share(i), "median")
+            // fixed 2 slots double the throughput ("auto" decides per job, so assume 1)
+            (3600.0 / secs[i].max(1.0) * share(i) * if cfg.jobs == "2" { 2.0 } else { 1.0 }, "median")
         };
         let hours = if rem[i] == 0 { 0.0 } else { rem[i] as f64 / rate.max(1e-9) };
         let nights_time = hours / win_h;

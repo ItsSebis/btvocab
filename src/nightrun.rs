@@ -107,10 +107,19 @@ fn descends_from(mut pid: u32, ancestor: u32, parent: &std::collections::HashMap
     false
 }
 
-/// Runs one task. Returns the usage and the items that produced a result (speech ids for
+/// Result of one task: the usage and the items that produced a result (speech ids for
 /// extraction; the speech id / claim key for faith / check, or nothing if the reply lacked it).
+pub type TaskResult = Result<(JobUsage, Vec<String>)>;
+/// A finished task, keyed by its first job id.
+pub type Finished = (i64, TaskResult);
+
+/// Runs tasks. `run` is synchronous; an executor that can run several tasks at once also
+/// implements `spawn` (start in the background, send the result on `tx`, return true).
 pub trait Executor {
-    fn run(&mut self, conn: &Connection, cfg: &Config, task: &Task) -> Result<(JobUsage, Vec<String>)>;
+    fn run(&mut self, conn: &Connection, cfg: &Config, task: &Task) -> TaskResult;
+    fn spawn(&mut self, _cfg: &Config, _task: &Task, _tx: &std::sync::mpsc::Sender<Finished>) -> bool {
+        false
+    }
 }
 
 pub struct ClaudeExecutor {
@@ -118,31 +127,81 @@ pub struct ClaudeExecutor {
 }
 
 impl Executor for ClaudeExecutor {
-    fn run(&mut self, conn: &Connection, cfg: &Config, task: &Task) -> Result<(JobUsage, Vec<String>)> {
-        let p = cfg.pipeline();
-        match task {
-            Task::Extract { speech_ids, .. } => {
-                let speeches = claims::speeches_by_id(conn, speech_ids)?;
-                claims::extract_job(conn, &self.data_dir, &p, &speeches)
-            }
-            Task::Faith { speech_id, .. } => {
-                let s = one_speech(conn, speech_id)?;
-                let u = claims::faith_job(conn, &self.data_dir, &p, &s)?;
-                let ok = faith_complete(conn, cfg, speech_id)?;
-                Ok((u, if ok { vec![speech_id.clone()] } else { vec![] }))
-            }
-            Task::Check { speech_id, claim_key, .. } => {
-                let s = one_speech(conn, speech_id)?;
-                let u = claims::check_job(conn, &self.data_dir, &p, &s, claim_key)?;
-                let ok: bool = conn.query_row(
-                    "SELECT COUNT(*) > 0 FROM claim_check WHERE claim_key = ?1 AND model = ?2 AND version = ?3",
-                    params![claim_key, format!("claude-cli/{}", cfg.check_model), cfg.check_version],
-                    |r| r.get(0),
-                )?;
-                Ok((u, if ok { vec![claim_key.clone()] } else { vec![] }))
-            }
+    fn run(&mut self, conn: &Connection, cfg: &Config, task: &Task) -> TaskResult {
+        run_task(conn, &self.data_dir, cfg, task)
+    }
+
+    /// One thread per task with its own SQLite connection (WAL; the runner's connection stays on
+    /// the main thread and does all queue bookkeeping).
+    fn spawn(&mut self, cfg: &Config, task: &Task, tx: &std::sync::mpsc::Sender<Finished>) -> bool {
+        let (dd, cfg, task, tx) = (self.data_dir.clone(), cfg.clone(), task.clone(), tx.clone());
+        std::thread::spawn(move || {
+            let key = task_jobs(&task)[0].0;
+            let r = crate::db::open(&crate::db::db_path(&dd)).and_then(|conn| run_task(&conn, &dd, &cfg, &task));
+            let _ = tx.send((key, r));
+        });
+        true
+    }
+}
+
+/// Run one task on `conn` (the runner's connection, or a worker thread's own).
+fn run_task(conn: &Connection, data_dir: &std::path::Path, cfg: &Config, task: &Task) -> TaskResult {
+    let p = cfg.pipeline();
+    match task {
+        Task::Extract { speech_ids, .. } => {
+            let speeches = claims::speeches_by_id(conn, speech_ids)?;
+            claims::extract_job(conn, data_dir, &p, &speeches)
+        }
+        Task::Faith { speech_id, .. } => {
+            let s = one_speech(conn, speech_id)?;
+            let u = claims::faith_job(conn, data_dir, &p, &s)?;
+            let ok = faith_complete(conn, cfg, speech_id)?;
+            Ok((u, if ok { vec![speech_id.clone()] } else { vec![] }))
+        }
+        Task::Check { speech_id, claim_key, .. } => {
+            let s = one_speech(conn, speech_id)?;
+            let u = claims::check_job(conn, data_dir, &p, &s, claim_key)?;
+            let ok: bool = conn.query_row(
+                "SELECT COUNT(*) > 0 FROM claim_check WHERE claim_key = ?1 AND model = ?2 AND version = ?3",
+                params![claim_key, format!("claude-cli/{}", cfg.check_model), cfg.check_version],
+                |r| r.get(0),
+            )?;
+            Ok((u, if ok { vec![claim_key.clone()] } else { vec![] }))
         }
     }
+}
+
+/// Median cost of one job of a stage (last 200 with a call), 0 if unknown.
+fn median_cost(conn: &Connection, stage: &str) -> Result<f64> {
+    let mut xs: Vec<f64> = conn
+        .prepare("SELECT cost_equiv FROM job WHERE stage = ?1 AND status = 'done' AND cost_equiv > 0 ORDER BY updated_at DESC LIMIT 200")?
+        .query_map([stage], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(crate::stats::median(&mut xs).unwrap_or(0.0))
+}
+
+/// Cost per hour of ONE job slot: Σ cost ÷ Σ seconds of the last 200 jobs with a call.
+fn cost_per_slot_hour(conn: &Connection) -> Result<Option<f64>> {
+    let (cost, secs, n): (f64, f64, i64) = conn.query_row(
+        "SELECT COALESCE(SUM(cost_equiv), 0), COALESCE(SUM(seconds), 0), COUNT(*) FROM
+           (SELECT cost_equiv, seconds FROM job WHERE status = 'done' AND seconds > 0 AND cost_equiv > 0 ORDER BY updated_at DESC LIMIT 200)",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    Ok((n >= 5 && secs > 0.0).then(|| cost / secs * 3600.0))
+}
+
+/// Parallel job slots: "1", "2", or "auto" = 2 when the budget left could not be spent with one
+/// slot in the time left (and nobody uses Claude here), else 1.
+fn slots(conn: &Connection, cfg: &Config, budget_left: f64, hours_left: f64, user_active: bool) -> Result<usize> {
+    Ok(match cfg.jobs.as_str() {
+        "2" => 2,
+        "auto" if !user_active => match cost_per_slot_hour(conn)? {
+            Some(rate) if rate > 0.0 && budget_left / rate > hours_left * 1.1 => 2,
+            _ => 1,
+        },
+        _ => 1,
+    })
 }
 
 fn one_speech(conn: &Connection, id: &str) -> Result<PilotSpeech> {
@@ -211,6 +270,8 @@ pub struct RunSummary {
     pub done: [u32; 3],
     pub failed: u32,
     pub limit_message: Option<String>,
+    /// Most jobs that ran at the same time.
+    pub max_parallel: u32,
 }
 
 // --- Adaptive calibration (plan §0a.2, M6) ---------------------------------------------------
@@ -447,15 +508,17 @@ pub struct Runner<'a> {
 impl Runner<'_> {
     pub fn run(&mut self) -> Result<RunSummary> {
         ensure_tables(self.conn)?;
+        // First: is another runner alive? Then nothing of its state may be touched (its running
+        // jobs are not stale).
+        let live = active_run(self.conn)?.map(|(id, _)| id);
+        if let Some(id) = live.filter(|_| self.overrides.check_active) {
+            anyhow::bail!("night run {id} is still active — not starting a second runner");
+        }
         let stale = nightly::reset_stale(self.conn)?;
         if stale > 0 {
             eprintln!("night: {stale} job(s) of an earlier run back to pending");
         }
         // Runs that were killed hard never wrote their end (a live runner is never touched).
-        let live = active_run(self.conn)?.map(|(id, _)| id);
-        if let Some(id) = live.filter(|_| self.overrides.check_active) {
-            anyhow::bail!("night run {id} is still active — not starting a second runner");
-        }
         self.conn.execute("UPDATE night_run SET stop_reason = 'killed', ended_at = started_at WHERE ended_at IS NULL AND id IS NOT ?1", [live])?;
         let start = self.clock.now();
         self.conn.execute(
@@ -464,63 +527,100 @@ impl Runner<'_> {
             params![utc_iso(&start), self.cli_version, std::process::id() as i64, self.overrides.manual],
         )?;
         let run_id = self.conn.last_insert_rowid();
-        let mut s = RunSummary { run_id, stop_reason: String::new(), calls: 0, cost_equiv: 0.0, done: [0; 3], failed: 0, limit_message: None };
+        let mut s = RunSummary { run_id, stop_reason: String::new(), calls: 0, cost_equiv: 0.0, done: [0; 3], failed: 0, limit_message: None, max_parallel: 0 };
         let (mut spend, mut tokens, mut paused) = (Spend::default(), (0u64, 0u64), 0.0f64);
+        // Jobs in flight: (first job id, all job ids, task, expected cost). Results come back on
+        // `rx` — from executor threads, or sent right away for synchronous executors.
+        let (tx, rx) = std::sync::mpsc::channel::<Finished>();
+        let mut in_flight: Vec<(i64, Vec<i64>, Task, f64)> = Vec::new();
+        let mut stopping: Option<&'static str> = None;
         let reason = loop {
             let cfg = self.overrides.apply(Config::load(self.conn)?);
             let end = deadline(&start, &cfg.until_hhmm)?;
             // current limits of this run (config changes apply live), for the admin page
             self.conn.execute("UPDATE night_run SET budget = ?2, until_at = ?3 WHERE id = ?1", params![run_id, cfg.budget, utc_iso(&end)])?;
             let now = self.clock.now();
-            if STOP.load(Ordering::Relaxed) {
-                break "shutdown";
+            if stopping.is_none() {
+                stopping = if STOP.load(Ordering::Relaxed) {
+                    Some("shutdown")
+                } else if now >= end {
+                    Some("window_end")
+                } else if s.cost_equiv >= cfg.budget {
+                    Some("budget")
+                } else if weekly_spend(self.conn, &now)? >= cfg.weekly_cap {
+                    Some("weekly_cap")
+                } else {
+                    None
+                };
             }
-            if now >= end {
-                break "window_end";
-            }
-            if s.cost_equiv >= cfg.budget {
-                break "budget";
-            }
-            if weekly_spend(self.conn, &now)? >= cfg.weekly_cap {
-                break "weekly_cap";
-            }
-            let Some(task) = nightly::next_task(self.conn, &cfg, &spend)? else { break "done" };
-            let jobs = task_jobs(&task);
-            let need = 2.0 * median_seconds(self.conn, task_stage(&task))? * jobs.len() as f64;
-            if now.checked_add(jiff::SignedDuration::from_secs_f64(need))? > end {
-                break "window_end";
-            }
-            if cfg.pause_when_active && self.probe.active() {
-                let p0 = self.clock.now();
-                eprintln!("night: Claude is in use on this machine — pausing");
-                self.conn.execute("INSERT INTO night_pause (run_id, started_at) VALUES (?1, ?2)", params![run_id, utc_iso(&p0)])?;
-                let mut window_over = false;
-                while self.probe.active() && !STOP.load(Ordering::Relaxed) {
-                    if self.clock.now() >= end {
-                        window_over = true;
-                        break;
+            // Launch another task if a slot is free and the expected cost of what is in flight
+            // still fits into the budget.
+            let reserved: f64 = in_flight.iter().map(|f| f.3).sum();
+            if stopping.is_none() && s.cost_equiv + reserved < cfg.budget {
+                let active = cfg.pause_when_active && self.probe.active();
+                let hours_left = end.duration_since(&now).as_secs_f64() / 3600.0;
+                let n_slots = slots(self.conn, &cfg, cfg.budget - s.cost_equiv - reserved, hours_left, active)?;
+                if in_flight.len() < n_slots {
+                    match nightly::next_task(self.conn, &cfg, &spend)? {
+                        None if in_flight.is_empty() => break "done",
+                        None => {} // downstream jobs may appear when the running ones finish
+                        Some(task) => {
+                            let jobs = task_jobs(&task);
+                            let need = 2.0 * median_seconds(self.conn, task_stage(&task))? * jobs.len() as f64;
+                            if now.checked_add(jiff::SignedDuration::from_secs_f64(need))? > end {
+                                stopping = Some("window_end");
+                            } else if active && in_flight.is_empty() {
+                                // nothing running: pause until the user is done
+                                let p0 = self.clock.now();
+                                eprintln!("night: Claude is in use on this machine — pausing");
+                                self.conn.execute("INSERT INTO night_pause (run_id, started_at) VALUES (?1, ?2)", params![run_id, utc_iso(&p0)])?;
+                                let mut window_over = false;
+                                while self.probe.active() && !STOP.load(Ordering::Relaxed) {
+                                    if self.clock.now() >= end {
+                                        window_over = true;
+                                        break;
+                                    }
+                                    self.clock.sleep(PAUSE_POLL);
+                                }
+                                let p1 = self.clock.now();
+                                let secs = p1.duration_since(&p0).as_secs_f64();
+                                paused += secs;
+                                self.conn.execute(
+                                    "UPDATE night_pause SET ended_at = ?2, seconds = ?3 WHERE run_id = ?1 AND ended_at IS NULL",
+                                    params![run_id, utc_iso(&p1), secs],
+                                )?;
+                                self.conn.execute("UPDATE night_run SET paused_seconds = ?2 WHERE id = ?1", params![run_id, paused])?;
+                                eprintln!("night: pause ended after {:.0} min", secs / 60.0);
+                                if window_over || self.clock.now() >= end {
+                                    break "user_active";
+                                }
+                                continue; // re-check everything: config, window, queue
+                            } else if !active {
+                                // (user active with jobs in flight: start nothing, let them finish, then pause)
+                                let ids: Vec<i64> = jobs.iter().map(|(id, _)| *id).collect();
+                                nightly::mark_running(self.conn, &ids, run_id)?;
+                                eprintln!("night: {}{}", label(&task), if in_flight.is_empty() { String::new() } else { format!("  [{} parallel]", in_flight.len() + 1) });
+                                let expected = median_cost(self.conn, task_stage(&task))? * jobs.len() as f64;
+                                if !self.exec.spawn(&cfg, &task, &tx) {
+                                    let r = self.exec.run(self.conn, &cfg, &task);
+                                    let _ = tx.send((ids[0], r));
+                                }
+                                in_flight.push((ids[0], ids, task, expected));
+                                s.max_parallel = s.max_parallel.max(in_flight.len() as u32);
+                                continue; // fill the next slot
+                            }
+                        }
                     }
-                    self.clock.sleep(PAUSE_POLL);
                 }
-                let p1 = self.clock.now();
-                let secs = p1.duration_since(&p0).as_secs_f64();
-                paused += secs;
-                self.conn.execute(
-                    "UPDATE night_pause SET ended_at = ?2, seconds = ?3 WHERE run_id = ?1 AND ended_at IS NULL",
-                    params![run_id, utc_iso(&p1), secs],
-                )?;
-                self.conn.execute("UPDATE night_run SET paused_seconds = ?2 WHERE id = ?1", params![run_id, paused])?;
-                eprintln!("night: pause ended after {:.0} min", secs / 60.0);
-                if window_over || self.clock.now() >= end {
-                    break "user_active";
-                }
-                continue; // re-check everything: config, window, queue
             }
-
-            let ids: Vec<i64> = jobs.iter().map(|(id, _)| *id).collect();
-            nightly::mark_running(self.conn, &ids, run_id)?;
-            eprintln!("night: {}", label(&task));
-            let result = self.exec.run(self.conn, &cfg, &task);
+            if in_flight.is_empty() {
+                break stopping.unwrap_or("done");
+            }
+            // Wait for the next task to finish and book it.
+            let (key, result) = rx.recv().context("executor channel closed")?;
+            let pos = in_flight.iter().position(|f| f.0 == key).context("unknown task finished")?;
+            let (_, ids, task, _) = in_flight.remove(pos);
+            let jobs = task_jobs(&task);
             let stage = task_stage(&task);
             match result {
                 Ok((usage, stored)) => {
@@ -549,31 +649,31 @@ impl Runner<'_> {
                 }
                 Err(e) => {
                     if let Some(l) = crate::claudecli::limit_hit(&e) {
+                        // not the job's fault: back to the queue; let the others finish
                         for id in &ids {
                             nightly::release(self.conn, *id)?;
                         }
                         s.limit_message = Some(l.message.clone());
-                        self.save(&s, tokens)?;
-                        break "limit";
-                    }
-                    if STOP.load(Ordering::Relaxed) {
+                        stopping = Some("limit");
+                    } else if STOP.load(Ordering::Relaxed) {
                         // Killed by the shutdown: not the job's fault.
                         for id in &ids {
                             nightly::release(self.conn, *id)?;
                         }
-                        break "shutdown";
+                        stopping.get_or_insert("shutdown");
+                    } else {
+                        eprintln!("night: {} failed: {e:#}", label(&task));
+                        for id in &ids {
+                            nightly::fail(self.conn, *id, &format!("{e:#}"), run_id)?;
+                        }
+                        s.failed += ids.len() as u32;
                     }
-                    eprintln!("night: {} failed: {e:#}", label(&task));
-                    for id in &ids {
-                        nightly::fail(self.conn, *id, &format!("{e:#}"), run_id)?;
-                    }
-                    s.failed += ids.len() as u32;
                 }
             }
             self.save(&s, tokens)?;
             let total = s.done.iter().sum::<u32>() + s.failed;
             if total >= MIN_JOBS_FOR_ERROR_RATE && f64::from(s.failed) > MAX_FAILURE_RATE * f64::from(total) {
-                break "error";
+                stopping = Some("error");
             }
         };
         s.stop_reason = reason.to_string();
@@ -1004,8 +1104,100 @@ mod tests {
         assert_eq!((s.stop_reason.as_str(), s.done[2]), ("budget", 2));
     }
 
+    /// Runs every task in a thread (20 ms) like ClaudeExecutor; `limit_on` = the n-th task
+    /// (0-based) hits the usage limit.
+    struct ThreadExec {
+        cost: f64,
+        started: u32,
+        limit_on: Option<u32>,
+    }
+    impl Executor for ThreadExec {
+        fn run(&mut self, _: &Connection, _: &Config, _: &Task) -> TaskResult {
+            unreachable!("ThreadExec always spawns")
+        }
+        fn spawn(&mut self, _cfg: &Config, task: &Task, tx: &std::sync::mpsc::Sender<Finished>) -> bool {
+            let (task, tx, cost) = (task.clone(), tx.clone(), self.cost);
+            let limit = self.limit_on == Some(self.started);
+            self.started += 1;
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(if limit { 5 } else { 40 }));
+                let jobs = task_jobs(&task);
+                let r = if limit {
+                    Err(crate::claudecli::LimitHit { message: "You've hit your 5-hour limit".into(), reset: None }.into())
+                } else {
+                    let u = JobUsage { cost_equiv: cost, seconds: 40.0, input_tokens: 1, output_tokens: 1, calls: 1, model_ids: "m".into() };
+                    Ok((u, jobs.iter().map(|(_, i)| i.clone()).collect()))
+                };
+                let _ = tx.send((jobs[0].0, r));
+            });
+            true
+        }
+    }
+
+    fn run_threads(c: &Connection, ex: &mut ThreadExec, o: Overrides) -> RunSummary {
+        let clock = FakeClock::at("2026-12-01T01:00");
+        let probe = idle(&clock);
+        Runner { conn: c, clock: &clock, probe: &probe, exec: ex, overrides: o, cli_version: None }.run().unwrap()
+    }
+
+    #[test]
+    fn two_slots_run_in_parallel() {
+        let c = db(6);
+        nightly::set(&c, "jobs", "2", "test").unwrap();
+        let s = run_threads(&c, &mut ThreadExec { cost: 0.1, started: 0, limit_on: None }, Overrides::default());
+        assert_eq!((s.stop_reason.as_str(), s.done[2], s.max_parallel), ("done", 6, 2));
+        assert!((s.cost_equiv - 0.6).abs() < 1e-9);
+        // one slot: never more than one at a time
+        let c = db(3);
+        let s = run_threads(&c, &mut ThreadExec { cost: 0.1, started: 0, limit_on: None }, Overrides::default());
+        assert_eq!((s.done[2], s.max_parallel), (3, 1));
+    }
+
+    #[test]
+    fn parallel_budget_counts_jobs_in_flight() {
+        let c = db(20);
+        nightly::set(&c, "jobs", "2", "test").unwrap();
+        // the median cost (1.0) of done jobs is reserved for each job in flight
+        for i in 0..5 {
+            c.execute("INSERT INTO job(stage, item, priority, version, status, updated_at, seconds, cost_equiv) VALUES ('check', ?1, 3, 'old', 'done', 't', 40, 1.0)", [format!("h{i}")]).unwrap();
+        }
+        let s = run_threads(&c, &mut ThreadExec { cost: 1.0, started: 0, limit_on: None }, Overrides { budget: Some(3.5), ..Default::default() });
+        // 3 finished = 3.0; a 4th would reserve 1.0 more → 4.0 > 3.5, so no overshoot beyond one job
+        assert_eq!(s.stop_reason, "budget");
+        assert!(s.cost_equiv <= 4.0 + 1e-9 && s.done[2] >= 3, "{s:?}");
+    }
+
+    #[test]
+    fn parallel_limit_releases_and_lets_the_other_finish() {
+        let c = db(6);
+        nightly::set(&c, "jobs", "2", "test").unwrap();
+        let s = run_threads(&c, &mut ThreadExec { cost: 0.1, started: 0, limit_on: Some(1) }, Overrides::default());
+        assert_eq!(s.stop_reason, "limit");
+        assert_eq!(s.done[2], 1); // the job running beside the limit hit finished and was booked
+        let (pending, attempts): (i64, i64) =
+            c.query_row("SELECT COUNT(*), COALESCE(SUM(attempts), 0) FROM job WHERE status = 'pending'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!((pending, attempts), (5, 0)); // released without counting an attempt
+        assert_eq!(c.query_row("SELECT COUNT(*) FROM job WHERE status = 'running'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
+
+    #[test]
+    fn auto_slots_when_budget_outlasts_one_slot() {
+        let c = db(0);
+        for i in 0..10 {
+            // $0.10 per 60 s → $6 per slot-hour
+            c.execute("INSERT INTO job(stage, item, priority, version, status, updated_at, seconds, cost_equiv) VALUES ('check', ?1, 3, 'v', 'done', 't', 60, 0.1)", [format!("h{i}")]).unwrap();
+        }
+        let mut cfg = Config::load(&c).unwrap();
+        cfg.jobs = "auto".into();
+        assert_eq!(slots(&c, &cfg, 20.0, 2.0, false).unwrap(), 2); // $20 needs 3.3 h at one slot, 2 h left
+        assert_eq!(slots(&c, &cfg, 10.0, 2.0, false).unwrap(), 1); // $10 fits into 1.7 h
+        assert_eq!(slots(&c, &cfg, 20.0, 2.0, true).unwrap(), 1); // user active
+        cfg.jobs = "2".into();
+        assert_eq!(slots(&c, &cfg, 0.0, 0.0, false).unwrap(), 2);
+    }
+
     fn summary(stop: &str, cost: f64) -> RunSummary {
-        RunSummary { run_id: 1, stop_reason: stop.into(), calls: 1, cost_equiv: cost, done: [0; 3], failed: 0, limit_message: None }
+        RunSummary { run_id: 1, stop_reason: stop.into(), calls: 1, cost_equiv: cost, done: [0; 3], failed: 0, limit_message: None, max_parallel: 0 }
     }
 
     #[test]
