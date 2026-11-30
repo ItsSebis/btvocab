@@ -17,8 +17,9 @@ flock 9
 log "fact-check page"; "$BIN" night page || log "night page failed — site keeps the previous fact-check data"
 log "export + assemble site"; BTVOCAB_BIN="$BIN" BTVOCAB_WPS="$SITE_WPS" deploy/build-site.sh
 
-# Content hash of the site, ignoring generation timestamps (meta.json, factcheck.json "generated").
+# Content hash of the site and the image config, ignoring generation timestamps (meta.json, factcheck.json "generated").
 HASH=$( { (cd build/site && find . -type f ! -name meta.json ! -name factcheck.json -print0 | sort -z | xargs -0 sha256sum)
+          sha256sum deploy/nginx.conf deploy/Dockerfile
           python3 -c 'import json; m=json.load(open("build/site/data/meta.json")); m.pop("generated",None); print(json.dumps(m,sort_keys=True))'
           [[ -f build/site/data/factcheck.json ]] && python3 -c 'import json; m=json.load(open("build/site/data/factcheck.json")); m.pop("generated",None); print(json.dumps(m,sort_keys=True))'
         } | sha256sum | cut -c1-16)

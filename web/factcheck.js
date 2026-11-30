@@ -108,7 +108,7 @@ function iterationTable(A) {
   if (!its.length) return null;
   const P = (x) => (x == null ? '–' : pct(x));
   return h('div', {},
-    h('p', { class: 'note', text: `Jede Version hat dieselben ${fmt(Math.max(...its.map((x) => x.n)))} Zahlenbehauptungen einer festen Entwicklungsmenge (Pilotreden) geprüft – nicht die Aussagen oben. „Beleg gefunden“ misst unabhängig vom Modell: Wir rufen die genannten Quellen selbst ab und suchen Wert bzw. Belegzitat im Text; bis v8 zählen nur Quellen bis zum Tag der Rede. Ziel war, dass die Konfidenz nur steigt, wenn die Belege besser werden.` }),
+    h('p', { class: 'note', text: `Jede Version hat dieselben ${fmt(Math.max(...its.map((x) => x.n)))} Zahlenbehauptungen einer festen Testmenge aus der Alpha-Phase geprüft – nicht die Aussagen oben. „Beleg gefunden“ misst unabhängig vom Modell: Wir rufen die genannten Quellen selbst ab und suchen Wert bzw. Belegzitat im Text; bis v8 zählen nur Quellen bis zum Tag der Rede. Ziel war, dass die Konfidenz nur steigt, wenn die Belege besser werden.` }),
     table('Prüf-Prompt-Versionen im Vergleich',
       [{ label: 'Version' }, { label: 'Änderung' }, { label: 'Beleg gefunden', right: true }, { label: 'Zitate echt', right: true }, { label: 'amtliche Quellen', right: true }, { label: 'Quellen nach der Rede', right: true }, { label: 'Konfidenz Modell / geprüft', right: true }],
       its.map((x) => [`v${x.version}`, ITER_DE[x.version] || '', P(x.evidence_pre), P(x.quotes_found), P(x.amtlich), P(x.post_date), `${fmt(x.model_conf, 0)} / ${fmt(x.audited_conf, 0)} %`])),
