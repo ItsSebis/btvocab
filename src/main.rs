@@ -409,6 +409,10 @@ enum ClaimsCmd {
         /// Minimum audited confidence shown by default.
         #[arg(long, default_value_t = 60)]
         gate: i64,
+        /// Take extraction run, prompt version, check model and check version from
+        /// `night config` (what the night runner produces) instead of the flags.
+        #[arg(long)]
+        night_config: bool,
     },
     /// Faithfulness check (claude -p, no tools, one call per speech): is each extracted claim
     /// asserted by the speaker and faithfully worded? Gate for the alpha page.
@@ -732,7 +736,17 @@ fn main() -> Result<()> {
                     claims::faith_cli(&conn, &cli.data_dir, &cli_model, &model, &reasoning, &set, !all)?;
                     return Ok(());
                 }
-                ClaimsCmd::Alpha { cli_model, set, check_version, gate } => {
+                ClaimsCmd::Alpha { mut cli_model, set, mut check_version, gate, night_config } => {
+                    let (mut model, mut reasoning) = (model, reasoning);
+                    if night_config {
+                        nightly::ensure_tables(&conn)?;
+                        let cfg = nightly::Config::load(&conn)?;
+                        let p = cfg.pipeline();
+                        claims::set_prompt_version(p.prompt_version)?;
+                        (model, reasoning) = (p.ref_model(), p.ref_variant());
+                        (cli_model, check_version) = (p.check_model.clone(), p.check_version);
+                        eprintln!("claims alpha: night config → {model} {reasoning} x{}, check {cli_model} v{check_version}", p.prompt_version);
+                    }
                     let set = claims::speech_set(&conn, &set)?;
                     let keys = claims::claim_keys(&conn, &model, &reasoning, &set, false)?;
                     claimaudit::print(&claimaudit::audit(&conn, &format!("claude-cli/{cli_model}"), &[check_version], Some(&keys))?);

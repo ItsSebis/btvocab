@@ -22,6 +22,9 @@ log "parse archives"; "$BIN" fetch --archive --wahlperiode "$TEXT_WPS"; "$BIN" p
 if [[ -s data/openrouter_api_key.txt || -n "${OPENROUTER_API_KEY:-}" ]]; then
   systemctl --user start --no-block btvocab-llm.service 2>/dev/null || log "btvocab-llm.service not installed — skipping LLM labelling"
 fi
+# Fact-check page: AI verdicts + human reviews (admin page) of the night runner's pipeline.
+# Fetches cited sources for new checks (cached); no LLM calls.
+log "fact-check alpha"; "$BIN" claims alpha --night-config || log "claims alpha failed — site keeps the previous fact-check data"
 log "export + assemble site"; BTVOCAB_WPS="$SITE_WPS" deploy/build-site.sh
 
 # Content hash of the site, ignoring the generation timestamp in meta.json.
