@@ -232,15 +232,16 @@ pub fn list(conn: &Connection, cfg: &Config, q: &HashMap<String, String>) -> Res
 pub fn card(conn: &Connection, cfg: &Config, key: &str) -> Result<Option<Value>> {
     let p = cfg.pipeline();
     let (cm, cv) = (cfg.check_model_name(), cfg.check_version);
-    type Chk = (String, Option<String>, String, Option<String>, Option<i64>, Option<String>);
+    type Chk = (String, Option<String>, String, Option<String>, Option<i64>, Option<String>, String);
     let chk: Option<Chk> = conn
         .query_row(
-            "SELECT verdict, value, sources, note, confidence, confidence_reason FROM claim_check WHERE claim_key = ?1 AND model = ?2 AND version = ?3",
+            "SELECT verdict, value, sources, note, confidence, confidence_reason, COALESCE(raw, '') FROM claim_check WHERE claim_key = ?1 AND model = ?2 AND version = ?3",
             params![key, cm, cv],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
         )
         .optional()?;
-    let Some((verdict, value, sources, note, conf, reason)) = chk else { return Ok(None) };
+    let Some((verdict, value, sources, note, conf, reason, raw)) = chk else { return Ok(None) };
+    let raw: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
     let (sid, idx) = key.split_once('#').unwrap_or((key, "0"));
     type Sp = (String, String, String, i64, i64, String, String);
     let sp: Option<Sp> = conn
@@ -322,6 +323,7 @@ pub fn card(conn: &Connection, cfg: &Config, key: &str) -> Result<Option<Value>>
         "claim": {"c": claim["c"], "t": claim["t"], "num": claim["num"], "src": claim["src"]},
         "faith": faith,
         "ai": {"verdict": verdict, "value": value, "note": note, "confidence": conf, "confidence_reason": reason,
+               "known_at_speech": raw["known_at_speech"], "ref_period": raw["ref_period"],
                "model": cm, "version": cv, "rubric": audit.as_ref().map(|a| a["rubric"].clone()), "audited": audit.as_ref().map(|a| a["audited"].clone()),
                "evidence_ok": audit.as_ref().map(|a| a["evidence_ok"].clone())},
         "sources": srcs,

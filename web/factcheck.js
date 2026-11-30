@@ -72,6 +72,12 @@ function exampleCard(e) {
 
 const SUG = { 'bestätigt': 'ok', ungenau: 'vague', widerlegt: 'wrong', 'nicht prüfbar': 'na' };
 const TIER_DE = { amtlich: 'amtlich', wissenschaftlich: 'Wissenschaft', 'etablierte Medien': 'Medien', sonstige: 'sonstige' };
+// Date rule (check v9): verdict = truth for the reference period with today's data;
+// "damals belegbar" says whether sources up to the speech date already supported it.
+const KNOWN_DE = { ja: 'ja – schon am Tag der Rede belegbar', nein: 'nein – erst durch spätere Daten belegbar', unklar: 'unklar' };
+const knownLine = (a) => (a.known_at_speech && a.known_at_speech !== 'unklar' ? h('p', { class: 'claim-src', title: 'Das Urteil bewertet die Aussage für ihren Bezugszeitraum mit den heute besten Daten.' },
+  h('b', { text: 'Damals belegbar: ' }), KNOWN_DE[a.known_at_speech] || a.known_at_speech,
+  a.ref_period ? ` · Bezugszeitraum ${a.ref_period}` : '') : null);
 const confText = (g) => (g.confidence == null ? '' : `Konfidenz ${g.confidence} %`);
 function sourceList(g) {
   const src = Array.isArray(g.sources) ? g.sources : (g.source_url ? [{ title: g.source_title, url: g.source_url }] : []);
@@ -121,6 +127,7 @@ function alphaCard(a, compact) {
       : compact ? null : [
         a.value ? h('p', {}, h('b', { text: 'Laut Quelle: ' }), a.value) : null,
         a.note ? h('p', { class: 'claim-find' }, h('b', { text: 'Einordnung: ' }), a.note) : null,
+        knownLine(a),
         sourceList(a),
         h('p', { class: 'claim-src' }, h('b', { text: 'Selbsteinschätzung: ' }), a.confidence_reason || '–'),
         h('p', { class: 'conf-row' }, `Modell ${a.confidence ?? '–'} % · Regelbewertung ${a.rubric ?? '–'} % · Beleg automatisch gefunden: ${a.evidence ? 'ja' : 'nein'}`),
@@ -153,7 +160,7 @@ function iterationTable(A) {
     table('Prüf-Prompt-Versionen im Vergleich',
       [{ label: 'Version' }, { label: 'Änderung' }, { label: 'Beleg gefunden', right: true }, { label: 'Zitate echt', right: true }, { label: 'amtliche Quellen', right: true }, { label: 'Quellen nach der Rede', right: true }, { label: 'Konfidenz Modell / geprüft', right: true }],
       its.map((x) => [`v${x.version}`, ITER_DE[x.version] || '', P(x.evidence_pre), P(x.quotes_found), P(x.amtlich), P(x.post_date), `${fmt(x.model_conf, 0)} / ${fmt(x.audited_conf, 0)} %`])),
-    h('p', { class: 'note', text: 'Ergebnis: Ab v3 gibt es keine voreiligen „widerlegt“ mehr, und die Belegzitate sind fast immer echt. Die Unterschiede zwischen v3 und v8 liegen im Zufallsbereich – v5 und seine identische Wiederholung v8 unterscheiden sich um 18 Prozentpunkte. Die Konfidenz des Modells ist über alle Versionen nicht gestiegen (52–58 %).' }));
+    h('p', { class: 'note', text: 'Ergebnis: Ab v3 gibt es keine voreiligen „widerlegt“ mehr, und die Belegzitate sind fast immer echt. Die Unterschiede zwischen v3 und v8 liegen im Zufallsbereich – v5 und seine identische Wiederholung v8 unterscheiden sich um 18 Prozentpunkte. Die Konfidenz des Modells ist über alle Versionen nicht gestiegen (52–58 %). v9 setzt die Datumsregel um: Das Urteil bewertet die Aussage für ihren Bezugszeitraum mit den heute besten Daten (spätere Quellen zählen, bei v9 auch für „Beleg gefunden“), und ein Vermerk sagt, ob sie schon am Tag der Rede belegbar war. Ergebnis auf denselben 33 Behauptungen: gleiche Urteilsverteilung wie v8, Belege 70 %.' }));
 }
 
 const humanTotal = (A) => A.parties.reduce((n, p) => n + p.claims.filter((c) => c.human).length, 0);

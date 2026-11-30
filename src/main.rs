@@ -213,7 +213,7 @@ enum Command {
         /// Parallel requests assumed for the runtime estimate (paid models allow many).
         #[arg(long, global = true, default_value_t = 8.0)]
         concurrency: f64,
-        /// Extraction prompt version (1 = pilot, 2 = atomic claims + period fields).
+        /// Extraction prompt version (1 = pilot, 2 = atomic claims + period fields, 3 = numbered sentences, compact output).
         #[arg(long = "prompt-version", global = true, default_value_t = 1)]
         prompt_version: i64,
     },
@@ -759,7 +759,7 @@ fn main() -> Result<()> {
                     // (numeric claims of the Gemini extraction run).
                     let pilot = claims::sample(&conn)?;
                     let dev = claims::claim_keys(&conn, "google/gemini-2.5-flash", "none", &pilot, true)?;
-                    let its = claimaudit::audit(&conn, &format!("claude-cli/{cli_model}"), &[2, 3, 4, 5, 6, 7, 8], Some(&dev))?;
+                    let its = claimaudit::audit(&conn, &format!("claude-cli/{cli_model}"), &[2, 3, 4, 5, 6, 7, 8, 9], Some(&dev))?;
                     v["iterations"] = serde_json::Value::Array(its.iter().filter(|s| s.n > 0).map(claimaudit::to_json).collect());
                     for p in v["parties"].as_array().into_iter().flatten() {
                         eprintln!("  {:<24} {} checked, {} shown", p["party"].as_str().unwrap_or(""), p["checked"], p["shown"]);

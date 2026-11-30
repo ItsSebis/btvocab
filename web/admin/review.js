@@ -5,6 +5,7 @@ const VERDICTS = ['bestätigt', 'ungenau', 'widerlegt', 'nicht prüfbar'];
 const ST = { 'bestätigt': 'st-ok', ungenau: 'st-vague', widerlegt: 'st-wrong', 'nicht prüfbar': 'st-none' };
 const PARTIES = ['CDU/CSU', 'SPD', 'AfD', 'BÜNDNIS 90/DIE GRÜNEN', 'DIE LINKE', 'FDP', 'BSW'];
 const ACTION_DE = { confirm: 'Bestätigt', correct: 'Korrigiert', bad_extraction: 'Extraktion falsch', not_checkable: 'Nicht prüfbar', skip: 'Übersprungen' };
+const KNOWN_DE = { ja: 'ja – schon am Tag der Rede belegbar', nein: 'nein – erst durch spätere Daten belegbar', unklar: 'unklar' };
 const TIER_DE = { amtlich: 'amtlich', wissenschaftlich: 'Wissenschaft', 'etablierte Medien': 'Medien', sonstige: 'sonstige' };
 const SRC_DE = { new: 'neu', sample: 'Stichprobe', manual: 'manuell' };
 const FAITH_DE = { ja: 'treu', teilweise: 'teilweise treu', nein: 'nicht treu' };
@@ -81,7 +82,7 @@ export function mountReview(root) {
     }
     return h('blockquote', { class: 'ctx' }, c.context.before ? '… ' : '', c.context.before, h('mark', { text: c.context.quote }), c.context.after, c.context.after ? ' …' : '');
   }
-  function sourceBlock(x) {
+  function sourceBlock(x, v9) {
     const a = x.audit || {};
     return h('li', { class: 'rv-src' },
       h('div', {}, x.tier ? h('span', { class: `tier tier-${(x.tier || '').split(' ')[0]}`, text: TIER_DE[x.tier] || x.tier }) : null, ' ',
@@ -89,7 +90,8 @@ export function mountReview(root) {
         x.url ? h('a', { href: x.url, rel: 'noopener noreferrer', target: '_blank', text: x.title || x.url }) : (x.title || '–'),
         x.publisher ? h('span', { class: 'ctype', text: ` · ${x.publisher}` }) : null,
         x.published ? h('span', { class: 'ctype', text: ` · ${x.published}` }) : null,
-        x.after_speech ? h('span', { class: 'tk bad', text: ' · nach der Rede veröffentlicht' }) : null),
+        // v9 allows later sources (date rule): neutral hint instead of a warning.
+        x.after_speech ? h('span', { class: v9 ? 'tk' : 'tk bad', text: ' · nach der Rede veröffentlicht' }) : null),
       x.evidence_quote ? h('div', { class: 'ev', text: `„${x.evidence_quote}“` }) : h('div', { class: 'ev none', text: 'kein Belegzitat' }),
       h('div', { class: 'ticks' }, tick(a.fetched, 'Seite abgerufen', 'Seite nicht lesbar', 'nicht abgerufen'),
         tick(a.value_found, 'Wert gefunden', 'Wert nicht gefunden'),
@@ -127,9 +129,11 @@ export function mountReview(root) {
           h('span', { class: 'ctype', text: ` · Modell ${ai.confidence ?? '–'} % · Regelbewertung ${ai.rubric ?? '–'} % · Beleg automatisch: ${ai.evidence_ok == null ? '–' : ai.evidence_ok ? 'ja' : 'nein'} · ${ai.model} v${ai.version}` })),
         ai.value ? h('p', {}, h('b', { text: 'Wert laut Quelle: ' }), ai.value) : null,
         ai.note ? h('p', {}, h('b', { text: 'Einordnung: ' }), ai.note) : null,
+        ai.known_at_speech ? h('p', {}, h('b', { text: 'Damals belegbar: ' }), KNOWN_DE[ai.known_at_speech] || ai.known_at_speech,
+          ai.ref_period ? h('span', { class: 'ctype', text: ` · Bezugszeitraum ${ai.ref_period}` }) : null) : null,
         ai.confidence_reason ? h('p', { class: 'ctype', text: `Selbsteinschätzung: ${ai.confidence_reason}` }) : null),
       h('h3', { text: `Quellen (${c.sources.length})` }),
-      c.sources.length ? h('ul', { class: 'rv-srcs' }, c.sources.map(sourceBlock)) : h('p', { class: 'note', text: 'Keine Quellen angegeben.' }));
+      c.sources.length ? h('ul', { class: 'rv-srcs' }, c.sources.map((x) => sourceBlock(x, c.ai.version >= 9))) : h('p', { class: 'note', text: 'Keine Quellen angegeben.' }));
   }
 
   /* ---------- actions ---------- */

@@ -101,7 +101,7 @@ Plan: see PLAN.md. Data notes: docs/zenodo-cpp-bt.md.
 - [x] M6 logic: adaptive calibration after each *scheduled* run (no flag overrides): stop 'budget' w/o hold → budget & weekly cap ×1.5 (cap ≤ weekly_ceiling 150); 'limit' → budget = 75 % of the night's spend, weekly cap scaled alike, hold 3 nights (night_config.calib_hold); `night config --freeze` stops it. Logged in night_config_log (reason text).
 - Backlog correction: 61,896 eligible speeches / 41M words (spec said 125k / 84M — Zenodo+XML double count).
 - [x] M3 (src/nightly.rs): job/night_run/night_config(+log)/check_target/sample_claim/night_request tables, version tags, `claims enqueue [--speech]` (P1–P4 + sample walk, idempotent; 1 s on the real DB: 61.9k eligible speeches → 61.9k extract jobs), `next_task` with check share/spillover, complete/fail/release/reset_stale/requeue, `night status [--json]`, `night config`, `night requeue`; 15 tests. Next: M4 runner (`night run`).
-- [ ] OPEN (Sebi): truth vs "could have known" — my proposal: verdict = truth for the claim's ref_period with best current data (later publications allowed), plus note "damals belegbar"; then check prompt v9 + audit by data period.
+- [x] Date rule (Sebi 2026-11-30): verdict = truth for the claim's reference period with the best data available today (later publications allowed) + "damals belegbar" (known_at_speech ja/nein/unklar). Check prompt v9 (= v7 + date rule, `ref_period` passed from the extraction, fields ref_period / known_at_speech); audit counts later sources as evidence from v9. Pilot dev set (33 numeric claims, haiku): verdicts identical in distribution to v8 (ungenau 21, n.p. 8, bestätigt 4), evidence 70 % (v8 70 %, v5 79 %), audited conf 45 %; known_at_speech ja 14 / nein 1 / unklar 18 ("unklar" hidden on the public page). Night pipeline switched to check v9 (c9-haiku-x3).
 - [ ] Next: prompt v2 + 30 hand-labelled speeches → choose backend (Gemini none vs Haiku batch5), then full WP 18–21 extraction (resumable, daily slices if via subscription).
 
 - M7 done (2026-11-30): `btvocab admin` local admin page (src/admin.rs, web/admin/): progress, nights, queue, quality, config form, manual requests. Review view = M8.
@@ -123,3 +123,7 @@ Plan: see PLAN.md. Data notes: docs/zenodo-cpp-bt.md.
 - Government speakers (fraktion NA, role set): `party` = most frequent fraktion of same `redner_id` in same WP, else any WP, else `Regierung (ohne Fraktion)`. `is_government` flag kept.
 - Chair-text leakage (~1.4%, flagged `chair_suspect`) accepted for prototype; fix comes with own XML parser.
 - Source token counts are NOT used for metrics.
+- [x] Gold eval (Sebi labelled 30 speeches / 1,191 sentences / 269 checkable): v3 haiku b5 P 83 % R 64 % F1 0.72 > v2 0.63 > gemini v1 0.62 → night pipeline on extraction v3.
+- [x] Night status/ETA/admin count only jobs of the current pipeline versions; old-version jobs (61.8k x1 from the initial config default) are listed as stale, kept for a switch back, never run.
+- [x] busy_timeout 10 s → 5 min: a manual update.sh (metrics recompute) locked out a check run; the 07:30 update falls inside the night window.
+- Next: watch the first real nights (calibration), then M9 check reuse after ≈ 2,000 extracted speeches, M10 max-turns A/B; parallel jobs only if calibration shows > $20/night.

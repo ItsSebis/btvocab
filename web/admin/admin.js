@@ -104,11 +104,15 @@ function agreementSection(st) {
 }
 
 function etaSection(st) {
-  return h('div', { class: 'eta' }, ['extract', 'faith', 'check'].map((k) => {
+  const tiles = h('div', { class: 'eta' }, ['extract', 'faith', 'check'].map((k) => {
     const e = st.eta[k];
     return h('div', { class: 'tile' }, h('div', { class: 'lab', text: `${STAGE[k]} – ETA` }), h('div', { class: 'val', text: etaText(e) }),
       h('div', { class: 'lab', text: `${fmt(e.remaining)} offen` + (e.nights_observed ? ` · ${e.nights_observed} Nächte Basis` : '') }));
   }));
+  const stale = (st.stale || []).filter((x) => x.n > 0);
+  if (!stale.length) return tiles;
+  // Jobs of an old pipeline version (e.g. after switching the extraction prompt) are kept but never run.
+  return h('div', {}, tiles, h('p', { class: 'note', text: 'Nicht gezählt (alte Pipeline-Version, läuft nicht): ' + stale.map((x) => `${x.version} ${fmt(x.n)}`).join(', ') }));
 }
 
 function nightChart(nights, budget) {

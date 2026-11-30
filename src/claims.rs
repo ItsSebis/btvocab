@@ -475,7 +475,7 @@ pub fn run_cli(conn: &Connection, data_dir: &Path, model: &str, batch: usize, se
 }
 
 
-pub const CHECK_VERSION: i64 = 7;
+pub const CHECK_VERSION: i64 = 9;
 
 const CHECK_SYSTEM_V2: &str = r#"You assist a human fact-checker. You check factual claims from German Bundestag speeches. You only draft suggestions; a human decides.
 
@@ -647,6 +647,48 @@ Return one result per claim id:
 
 const CHECK_SCHEMA_V7: &str = r#"{"type":"object","properties":{"results":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"verdict":{"type":"string","enum":["bestätigt","ungenau","widerlegt","nicht prüfbar"]},"value":{"type":"string"},"sources":{"type":"array","items":{"type":"object","properties":{"title":{"type":"string"},"url":{"type":"string"},"publisher":{"type":"string"},"tier":{"type":"string","enum":["amtlich","wissenschaftlich","etablierte Medien","sonstige"]},"published":{"type":"string"},"read":{"type":"string","enum":["volltext","ausschnitt"]},"after_speech":{"type":"boolean"},"evidence_quote":{"type":"string"}},"required":["title","url","publisher","tier","published","read","after_speech","evidence_quote"]}},"checklist":{"type":"object","properties":{"source_period_ok":{"type":"string","enum":["ja","teilweise","nein"]},"claim_ambiguous":{"type":"boolean"},"derived":{"type":"boolean"},"independent_sources":{"type":"integer","minimum":0}},"required":["source_period_ok","claim_ambiguous","derived","independent_sources"]},"note":{"type":"string"},"confidence":{"type":"integer","minimum":0,"maximum":100},"confidence_reason":{"type":"string"}},"required":["id","verdict","value","sources","checklist","note","confidence","confidence_reason"]}}},"required":["results"]}"#;
 
+const CHECK_SYSTEM_V9: &str = r#"You assist a human fact-checker. You check factual claims from German Bundestag speeches. You only draft suggestions; a human decides. Your output is audited automatically: every URL is fetched and every evidence quote is searched in the page.
+
+SOURCES — search by reputation, best first:
+1. "amtlich": official primary sources — Destatis/GENESIS, Bundesagentur für Arbeit, Bundesbank, Eurostat, BAMF, ministries, bundeshaushalt.de, gesetze-im-internet.de, Bundesgesetzblatt, courts, Bundestag documents (dip.bundestag.de, bundestag.de), UN agencies (UNHCR, WHO, OECD, IMF, World Bank).
+2. "wissenschaftlich": peer-reviewed studies, research institutes (DIW, ifo, IW, IAB, SWP, Max-Planck, Fraunhofer).
+3. "etablierte Medien": established news outlets and professional fact-checkers (dpa, tagesschau, FAZ, SZ, Spiegel, Zeit, Reuters, AFP, CORRECTIV).
+4. "sonstige": everything else (Wikipedia, blogs, lobby groups, party websites) — only a pointer to a better source; never the basis of a verdict.
+
+METHOD (follow in order):
+1. Search for a tier-1 source. OPEN it with WebFetch and find the exact figure or passage. A search-result snippet is not reading; mark such sources "ausschnitt".
+   If an official page cannot be opened (error, PDF, too large), try the HTML alternatives before giving up: the press release (Destatis "Pressemitteilungen", BAMF "Meldungen", BA "Presse"), the GENESIS table page, the bundestag.de/dip text page, or the agency's data portal page for that series.
+2. Prefer HTML pages over PDFs when both exist (PDFs often cannot be read).
+2a. Before "nicht prüfbar", make at least three different searches (other wording, German and English, the agency's name plus the indicator). Record what you tried in the note.
+3. Copy "evidence_quote" VERBATIM from the opened page: the sentence or table cell that contains the figure (max. 300 characters, same words and digits). If you did not read it in the page, leave evidence_quote empty — never paraphrase or reconstruct it.
+4. Never derive a number you could not read (e.g. an index value for a month from a base-year definition). If you must calculate, read every input and set "derived": true.
+5. DATE RULE — judge whether the claim is TRUE FOR ITS REFERENCE PERIOD, using the best data available TODAY:
+   - The reference period is the period the claim is about ("Bezugszeitraum" in the input; if it is empty or "aktuell", the period current at the speech date). Name it in "ref_period".
+   - Later publications ARE allowed and preferred when they are more complete or revised (final figures, revised statistics, court rulings published later). Set "after_speech": true for every source published after the speech date, and give each source's publication date in "published" (YYYY-MM-DD if known).
+   - Separately, state in "known_at_speech" whether your verdict could already be supported by sources published on or before the speech date: "ja" (you found such a source), "nein" (the supporting data only appeared later, e.g. the figure was revised or first published after the speech), "unklar" (you could not tell). This is a note for readers ("damals belegbar"); it never changes the verdict.
+   - A claim that matched the preliminary figures of its time but is off against today's revised figures is judged against today's figures; explain the difference in the note.
+6. Definitions must match (persons vs households, registered vs estimated, stock vs cumulative, gross vs net). A definitional mismatch makes a claim "ungenau", not "widerlegt".
+
+VERDICTS:
+- "bestätigt": the figure/fact matches within the speaker's precision ("rund", "über", rounding), with a source you read.
+- "ungenau": the core holds but a part is off, outdated, differently defined or unsourced.
+- "widerlegt": ONLY if a tier-1 or tier-2 source that you read in full, with matching time and definition, clearly contradicts the claim — or two independent tier-3 sources do. Otherwise use "ungenau" or "nicht prüfbar".
+- "nicht prüfbar": no reputable source found, or the claim is an opinion, prediction or causal attribution.
+Multi-part claims: judge each part; "bestätigt" only if all parts hold. Evidence strictly per claim id.
+
+CHECKLIST (facts about your RESEARCH, not about the claim — filled honestly, used to compute an independent confidence):
+- source_period_ok: "ja" | "teilweise" | "nein" — does your main evidence cover exactly the claim's reference period? (A claim that is outdated or uses another definition can still be judged with a perfectly fitting source: then "ja".)
+- claim_ambiguous: true if the claim's wording allows several readings that would change the verdict.
+- derived: true if you calculated a figure instead of reading it.
+- independent_sources: number of independent reputable sources (tier 1–3) that you opened and that support your verdict.
+
+CONFIDENCE at the end (0–100 %): how likely your suggested verdict is right. Judge your own research self-critically: did you read the number in the full source, does time and definition match, would an expert disagree? Confidence must follow from the evidence, not from wanting to sound sure. Explain in "confidence_reason".
+
+Return one result per claim id:
+{"results":[{"id":"<id>","verdict":"bestätigt|ungenau|widerlegt|nicht prüfbar","ref_period":"<reference period you judged>","known_at_speech":"ja|nein|unklar","value":"<what the best source says, with reference period>","sources":[{"title":"","url":"","publisher":"","tier":"amtlich|wissenschaftlich|etablierte Medien|sonstige","published":"<YYYY-MM-DD or period>","read":"volltext|ausschnitt","after_speech":false,"evidence_quote":"<verbatim from the page or empty>"}],"checklist":{"source_period_ok":"ja|teilweise|nein","claim_ambiguous":false,"derived":false,"independent_sources":0},"note":"<two or three neutral German sentences explaining the verdict>","confidence":<0-100>,"confidence_reason":"<one or two German sentences, self-critical>"}]}"#;
+
+const CHECK_SCHEMA_V9: &str = r#"{"type":"object","properties":{"results":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"verdict":{"type":"string","enum":["bestätigt","ungenau","widerlegt","nicht prüfbar"]},"ref_period":{"type":"string"},"known_at_speech":{"type":"string","enum":["ja","nein","unklar"]},"value":{"type":"string"},"sources":{"type":"array","items":{"type":"object","properties":{"title":{"type":"string"},"url":{"type":"string"},"publisher":{"type":"string"},"tier":{"type":"string","enum":["amtlich","wissenschaftlich","etablierte Medien","sonstige"]},"published":{"type":"string"},"read":{"type":"string","enum":["volltext","ausschnitt"]},"after_speech":{"type":"boolean"},"evidence_quote":{"type":"string"}},"required":["title","url","publisher","tier","published","read","after_speech","evidence_quote"]}},"checklist":{"type":"object","properties":{"source_period_ok":{"type":"string","enum":["ja","teilweise","nein"]},"claim_ambiguous":{"type":"boolean"},"derived":{"type":"boolean"},"independent_sources":{"type":"integer","minimum":0}},"required":["source_period_ok","claim_ambiguous","derived","independent_sources"]},"note":{"type":"string"},"confidence":{"type":"integer","minimum":0,"maximum":100},"confidence_reason":{"type":"string"}},"required":["id","verdict","ref_period","known_at_speech","value","sources","checklist","note","confidence","confidence_reason"]}}},"required":["results"]}"#;
+
 /// (system prompt, schema) of a check prompt version. Extra versions are appended here.
 pub fn check_prompt(version: i64) -> Result<(&'static str, &'static str)> {
     Ok(match version {
@@ -661,6 +703,9 @@ pub fn check_prompt(version: i64) -> Result<(&'static str, &'static str)> {
         7 => (CHECK_SYSTEM_V7, CHECK_SCHEMA_V7),
         // v8 = exact replicate of v5 (v4 prompt, one claim per call) to measure run-to-run noise.
         8 => (CHECK_SYSTEM_V4, CHECK_SCHEMA_V4),
+        // v9 = v7 + date rule (Sebi 2026-11-30): truth for the claim's reference period with the best
+        // data available today (later sources allowed), plus "known_at_speech" (damals belegbar).
+        9 => (CHECK_SYSTEM_V9, CHECK_SCHEMA_V9),
         v => anyhow::bail!("unknown check prompt version {v}"),
     })
 }
@@ -670,7 +715,7 @@ pub(crate) const CHECK_TABLE: &str = "CREATE TABLE IF NOT EXISTS claim_check (
     verdict TEXT NOT NULL, value TEXT, sources TEXT NOT NULL, note TEXT,
     confidence INTEGER, confidence_reason TEXT,
     input_tokens INTEGER, output_tokens INTEGER, cost_equiv REAL, seconds REAL, turns INTEGER,
-    created_at TEXT NOT NULL, PRIMARY KEY (claim_key, model, version)) WITHOUT ROWID;";
+    created_at TEXT NOT NULL, raw TEXT, PRIMARY KEY (claim_key, model, version)) WITHOUT ROWID;";
 
 /// One `claude -p` call (tools WebSearch,WebFetch) for the given claims, which may be several of
 /// the same speech: `(key "<speech_id>#<index>", speech, claim JSON)`. No DB access, so it can run
@@ -680,8 +725,10 @@ fn check_call(data_dir: &Path, model: &str, version: i64, items: &[(&str, &Pilot
     let user: String = items
         .iter()
         .map(|(key, s, c)| {
+            // v9 judges the claim for its reference period, so the extracted period is passed on.
+            let period = if version >= 9 { format!("Bezugszeitraum: {}\n", c["ref_period"].as_str().unwrap_or("")) } else { String::new() };
             format!(
-                "id: {key}\nDatum der Rede: {}\nRedner/in: {} ({}), Tagesordnungspunkt: {}\nZitat: {}\nBehauptung: {}\n\n",
+                "id: {key}\nDatum der Rede: {}\nRedner/in: {} ({}), Tagesordnungspunkt: {}\nZitat: {}\nBehauptung: {}\n{period}\n",
                 s.date, s.speaker, s.party, if s.top_title.is_empty() { "—" } else { &s.top_title },
                 c["q"].as_str().unwrap_or(""), c["c"].as_str().unwrap_or("")
             )
@@ -1165,7 +1212,8 @@ pub fn alpha_json(conn: &Connection, cli_model: &str, ref_model: &str, ref_varia
             let key = format!("{}#{k}", sp.id);
             let row = conn
                 .query_row(
-                    "SELECT k.verdict, k.value, k.sources, k.note, k.confidence, k.confidence_reason, a.rubric_conf, a.audited_conf, a.evidence_ok, k.created_at
+                    "SELECT k.verdict, k.value, k.sources, k.note, k.confidence, k.confidence_reason, a.rubric_conf, a.audited_conf, a.evidence_ok, k.created_at,
+                            COALESCE(k.raw, '')
                      FROM claim_check k JOIN claim_audit a USING (claim_key, model, version)
                      WHERE k.claim_key = ?1 AND k.model = ?2 AND k.version = ?3",
                     params![key, mname, version],
@@ -1173,12 +1221,13 @@ pub fn alpha_json(conn: &Connection, cli_model: &str, ref_model: &str, ref_varia
                         Ok((
                             r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<String>>(3)?,
                             r.get::<_, Option<i64>>(4)?, r.get::<_, Option<String>>(5)?, r.get::<_, Option<i64>>(6)?, r.get::<_, i64>(7)?,
-                            r.get::<_, bool>(8)?, r.get::<_, String>(9)?,
+                            r.get::<_, bool>(8)?, r.get::<_, String>(9)?, r.get::<_, String>(10)?,
                         ))
                     },
                 )
                 .optional()?;
-            let Some((ai_verdict, value, sources, ai_note, conf, reason, rubric, audited, evidence, checked_at)) = row else { continue };
+            let Some((ai_verdict, value, sources, ai_note, conf, reason, rubric, audited, evidence, checked_at, raw)) = row else { continue };
+            let raw: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
             // Human review (admin page, claim_review): bad extractions are never shown; a correction
             // replaces the verdict and keeps the AI suggestion; a confirmation keeps the AI verdict.
             let rev = crate::review::for_alpha(conn, &key, &mname, version);
@@ -1211,6 +1260,7 @@ pub fn alpha_json(conn: &Connection, cli_model: &str, ref_model: &str, ref_varia
                 "verdict": verdict, "value": value, "sources": serde_json::from_str::<Value>(&sources).unwrap_or(Value::Null),
                 "note": note, "confidence": conf, "confidence_reason": reason, "rubric": rubric, "audited": audited,
                 "evidence": evidence, "shown": shown, "checked_at": checked_at,
+                "known_at_speech": raw["known_at_speech"], "ref_period": raw["ref_period"],
                 "human": human, "review": {"state": state, "reviewed_at": rtext("reviewed_at"), "source_url": rtext("source_url")},
                 "ai_suggestion": ai_suggestion,
                 "faith": fa.map(|(a, f, r, c)| json!({"asserted": a, "faithful": f, "reason": r, "corrected": c})),
@@ -1466,6 +1516,20 @@ mod tests {
     fn verbatim_normalisation() {
         assert_eq!(norm("Die  Inflation lag bei 2,2 %!"), "die inflation lag bei 2 2");
         assert!(norm("„Das ist – so – falsch“, sagte er.").contains(&norm("das ist so falsch")));
+    }
+
+    #[test]
+    fn check_v9_date_rule_fields() {
+        let (sys, schema) = check_prompt(9).unwrap();
+        assert!(sys.contains("best data available TODAY") && sys.contains("known_at_speech"));
+        let v: Value = serde_json::from_str(schema).unwrap();
+        let req = &v["properties"]["results"]["items"]["required"];
+        assert!(req.as_array().unwrap().iter().any(|x| x == "known_at_speech"), "{req}");
+        assert!(req.as_array().unwrap().iter().any(|x| x == "ref_period"), "{req}");
+        // all versions' schemas are valid JSON
+        for ver in 2..=9 {
+            serde_json::from_str::<Value>(check_prompt(ver).unwrap().1).unwrap();
+        }
     }
 
     #[test]

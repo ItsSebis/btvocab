@@ -455,6 +455,7 @@ pub fn status_full(conn: &Connection) -> Result<Value> {
         "progress": progress,
         "queue": queue,
         "failed": base["failed"],
+        "stale": base["stale"],
         "eta": eta,
         "quality": quality,
         "review": review::agreement(conn, &cfg)?,

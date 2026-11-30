@@ -12,7 +12,8 @@
 //! - **rubric confidence** (v3+): computed by us from the model's checklist and source facts
 //!   (tier, read in full, time/definition match, derived values, independent sources),
 //! - **audited confidence** = min(model confidence, rubric) capped at 50 % when neither the value
-//!   nor a quote could be found in a fetched page published up to the speech date.
+//!   nor a quote could be found in a fetched page published up to the speech date (v9: in any
+//!   fetched page — the date rule judges the reference period with today's data).
 //!
 //! Results go to `claim_audit`; `report` prints metrics per prompt version (calibration included).
 
@@ -330,8 +331,9 @@ pub fn audit(conn: &Connection, model: &str, versions: &[i64], keys: Option<&std
                         .is_some_and(|t| quote_found(&t, s["evidence_quote"].as_str().unwrap_or("")))
             });
             let evidence_any = c_vf || quote_ok;
-            // Only evidence from sources up to the speech date counts (cap + publication gate).
-            let evidence = c_pre;
+            // Up to v8 only evidence from sources up to the speech date counts (cap + publication
+            // gate). v9 judges truth for the reference period with today's data: later sources count.
+            let evidence = if version >= 9 { evidence_any } else { c_pre };
             let rub = rubric(&raw_v);
             let mc = conf.unwrap_or(0);
             let mut aud = rub.map_or(mc, |r| r.min(mc));

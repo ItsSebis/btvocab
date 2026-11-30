@@ -752,9 +752,14 @@ fn median(v: &mut [f64]) -> Option<f64> {
 
 pub fn status(conn: &Connection) -> Result<Value> {
     let cfg = Config::load(conn)?;
+    // Only jobs of the current pipeline versions: after a version switch (e.g. extraction prompt
+    // 1 → 3) the old jobs stay in the table but are never picked (see `peek`); they are reported
+    // separately as `stale` instead of inflating the queue and the ETA.
+    let vs = [cfg.v_extract(), cfg.v_faith(), cfg.v_check()];
+    const CURRENT: &str = "((stage = 'extract' AND version = ?1) OR (stage = 'faith' AND version = ?2) OR (stage = 'check' AND version = ?3))";
     let counts: Vec<Value> = conn
-        .prepare("SELECT stage, status, priority, COUNT(*) FROM job GROUP BY stage, status, priority ORDER BY stage, status, priority")?
-        .query_map([], |r| Ok(json!({"stage": r.get::<_, String>(0)?, "status": r.get::<_, String>(1)?, "priority": r.get::<_, i64>(2)?, "n": r.get::<_, i64>(3)?})))?
+        .prepare(&format!("SELECT stage, status, priority, COUNT(*) FROM job WHERE {CURRENT} GROUP BY stage, status, priority ORDER BY stage, status, priority"))?
+        .query_map(params![vs[0], vs[1], vs[2]], |r| Ok(json!({"stage": r.get::<_, String>(0)?, "status": r.get::<_, String>(1)?, "priority": r.get::<_, i64>(2)?, "n": r.get::<_, i64>(3)?})))?
         .collect::<rusqlite::Result<_>>()?;
     let nights: Vec<Value> = conn
         .prepare(
@@ -792,7 +797,11 @@ pub fn status(conn: &Connection) -> Result<Value> {
         .collect::<rusqlite::Result<_>>()?;
     let mut eta = serde_json::Map::new();
     for (i, stage) in ["extract", "faith", "check"].into_iter().enumerate() {
-        let remaining: i64 = conn.query_row("SELECT COUNT(*) FROM job WHERE stage = ?1 AND status IN ('pending', 'running')", [stage], |r| r.get(0))?;
+        let remaining: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM job WHERE stage = ?1 AND version = ?2 AND status IN ('pending', 'running')",
+            params![stage, version_of(&cfg, stage)],
+            |r| r.get(0),
+        )?;
         let mut per: Vec<f64> = last7.iter().map(|t| [t.0, t.1, t.2][i] as f64).collect();
         let med = median(&mut per);
         let nights = match med {
@@ -801,7 +810,11 @@ pub fn status(conn: &Connection) -> Result<Value> {
         };
         eta.insert(stage.into(), json!({"remaining": remaining, "median_per_night": med, "nights": nights}));
     }
-    Ok(json!({"config": config_json(&cfg), "counts": counts, "nights": nights, "failed": failed, "sample": sample, "eta": eta}))
+    let stale: Vec<Value> = conn
+        .prepare(&format!("SELECT version, COUNT(*) FROM job WHERE status = 'pending' AND NOT {CURRENT} GROUP BY version ORDER BY version"))?
+        .query_map(params![vs[0], vs[1], vs[2]], |r| Ok(json!({"version": r.get::<_, String>(0)?, "n": r.get::<_, i64>(1)?})))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(json!({"config": config_json(&cfg), "counts": counts, "nights": nights, "failed": failed, "sample": sample, "eta": eta, "stale": stale}))
 }
 
 pub(crate) fn config_json(c: &Config) -> Value {
@@ -827,6 +840,9 @@ pub fn print_status(v: &Value) {
     println!("Queue (stage / status / priority: n)");
     for c in v["counts"].as_array().into_iter().flatten() {
         println!("  {:<8} {:<8} P{}  {:>7}", c["stage"].as_str().unwrap_or(""), c["status"].as_str().unwrap_or(""), c["priority"], c["n"]);
+    }
+    for st in v["stale"].as_array().into_iter().flatten() {
+        println!("  (stale: {} pending jobs of old version {} — not run while the config uses other versions)", st["n"], st["version"].as_str().unwrap_or(""));
     }
     println!("\nETA (remaining / median per night = nights)");
     for (stage, e) in v["eta"].as_object().into_iter().flatten() {
@@ -1272,5 +1288,24 @@ mod tests {
         assert_eq!(st["eta"]["extract"]["nights"], 1.0); // 200 pending / 200
         assert!(st["eta"]["faith"]["nights"].is_null() || st["eta"]["faith"]["remaining"] == 0);
         assert_eq!(st["nights"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn status_ignores_jobs_of_old_versions() {
+        let c = db();
+        corpus(&c, 0);
+        let mut cfg = Config::load(&c).unwrap();
+        enqueue(&c, &cfg, TODAY).unwrap();
+        let before = status(&c).unwrap()["eta"]["extract"]["remaining"].as_i64().unwrap();
+        assert!(before > 0);
+        // switch the extraction prompt: the old jobs become stale, the new version is enqueued
+        cfg.prompt_version += 1;
+        c.execute("UPDATE night_config SET prompt_version = ?1", [cfg.prompt_version]).unwrap();
+        enqueue(&c, &cfg, TODAY).unwrap();
+        let st = status(&c).unwrap();
+        assert_eq!(st["eta"]["extract"]["remaining"].as_i64().unwrap(), before);
+        let total: i64 = st["counts"].as_array().unwrap().iter().filter(|x| x["stage"] == "extract").map(|x| x["n"].as_i64().unwrap()).sum();
+        assert_eq!(total, before);
+        assert_eq!(st["stale"][0]["n"].as_i64().unwrap(), before);
     }
 }
