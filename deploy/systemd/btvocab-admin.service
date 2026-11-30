@@ -1,0 +1,15 @@
+[Unit]
+Description=btvocab admin page (local network, password protected; src/adminauth.rs)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/projects/btvocab
+# First start without a password prints a one-time setup code: journalctl --user -u btvocab-admin
+# Add `--allow-host <name>` to open it by the VM's host name instead of its IP address.
+ExecStart=%h/projects/btvocab/target/release/btvocab admin --bind 0.0.0.0 --port 8787
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

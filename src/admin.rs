@@ -1,9 +1,14 @@
-//! Local admin page for the nightly fact-check queue (docs/nightly-factcheck-spec.md §6).
+//! Admin page for the nightly fact-check queue (docs/nightly-factcheck-spec.md §6).
 //!
-//! A tiny single-threaded HTTP server bound to 127.0.0.1 only, no auth. Every API request opens its
-//! own SQLite connection (the night runner and the daily update write concurrently; WAL).
-//! Guards: the Host header must be 127.0.0.1:<port> or localhost:<port> (DNS rebinding), and POST
-//! needs `Content-Type: application/json` (a cross-site form cannot send that).
+//! A tiny single-threaded HTTP server, by default on all interfaces (local network), password
+//! protected (src/adminauth.rs: set on first access with a one-time code from the console). Every
+//! API request opens its own SQLite connection (the night runner and the daily update write
+//! concurrently; WAL).
+//! Guards: the Host header must be an IP address, localhost or an `--allow-host` name, with the
+//! server's port (DNS rebinding: a foreign site's name is refused), and POST needs
+//! `Content-Type: application/json` (a cross-site form cannot send that). The session cookie is
+//! SameSite=Strict. Static files (no data) are public; every /api route except the auth routes
+//! needs a session.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -12,7 +17,7 @@ use anyhow::{Result, bail};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
-use crate::{db, nightly, nightrun, review};
+use crate::{adminauth, db, nightly, nightrun, review};
 
 const INDEX_HTML: &str = include_str!("../web/admin/index.html");
 const ADMIN_JS: &str = include_str!("../web/admin/admin.js");
@@ -21,6 +26,26 @@ const LIB_JS: &str = include_str!("../web/lib.js");
 const THEME_JS: &str = include_str!("../web/theme.js");
 const STYLE_CSS: &str = include_str!("../web/style.css");
 const FAVICON: &str = include_str!("../web/favicon.svg");
+const LOGIN_HTML: &str = include_str!("../web/admin/login.html");
+const LOGIN_JS: &str = include_str!("../web/admin/login.js");
+
+/// Host names accepted besides IP addresses and localhost (`--allow-host`), set once by `serve`.
+static ALLOWED_HOSTS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+/// Is `host` (Host header value) an accepted name for this server on `port`?
+fn host_ok(host: &str, port: u16) -> bool {
+    let (name, p) = match host.rsplit_once(':') {
+        Some((n, p)) if !n.ends_with(':') && (n.starts_with('[') || !n.contains(':')) => (n, p),
+        _ => return false,
+    };
+    if p != port.to_string() {
+        return false;
+    }
+    let name = name.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
+    name == "localhost"
+        || name.parse::<std::net::IpAddr>().is_ok()
+        || ALLOWED_HOSTS.get().is_some_and(|a| a.iter().any(|h| h.eq_ignore_ascii_case(&name)))
+}
 
 /// A response: status, content type, body.
 pub struct Resp(pub u16, pub &'static str, pub String);
@@ -43,7 +68,7 @@ pub struct Req<'a> {
 
 /// Host + Content-Type guard. `Some(response)` means: reject.
 pub fn guard(req: &Req, port: u16) -> Option<Resp> {
-    let ok_host = req.host.is_some_and(|h| h == format!("127.0.0.1:{port}") || h == format!("localhost:{port}"));
+    let ok_host = req.host.is_some_and(|h| host_ok(h, port));
     if !ok_host {
         return Some(err_resp(403, "forbidden host"));
     }
@@ -69,6 +94,8 @@ pub fn handle(req: &Req, port: u16, open: &dyn Fn() -> Result<Connection>) -> Re
             "/theme.js" => return stat("text/javascript; charset=utf-8", THEME_JS),
             "/style.css" => return stat("text/css; charset=utf-8", STYLE_CSS),
             "/favicon.svg" => return stat("image/svg+xml", FAVICON),
+            "/login" => return stat("text/html; charset=utf-8", LOGIN_HTML),
+            "/login.js" => return stat("text/javascript; charset=utf-8", LOGIN_JS),
             _ => {}
         }
     }
@@ -468,17 +495,24 @@ pub fn status_full(conn: &Connection) -> Result<Value> {
 // --- Server ---------------------------------------------------------------------------------
 
 /// `btvocab admin`: block serving requests on 127.0.0.1:<port>.
-pub fn serve(data_dir: &Path, bind: &str, port: u16) -> Result<()> {
-    if bind != "127.0.0.1" {
-        bail!("the admin page has no authentication and only binds to 127.0.0.1 (use an SSH tunnel)");
-    }
-    let server = tiny_http::Server::http(format!("127.0.0.1:{port}")).map_err(|e| anyhow::anyhow!("cannot bind 127.0.0.1:{port}: {e}"))?;
+pub fn serve(data_dir: &Path, bind: &str, port: u16, allow_hosts: Vec<String>, reset_password: bool) -> Result<()> {
     let db_path: PathBuf = db::db_path(data_dir);
-    {
+    let mut auth = {
         let conn = db::open(&db_path)?;
         nightrun::ensure_tables(&conn)?;
+        if reset_password {
+            let had = adminauth::reset(&conn)?;
+            eprintln!("admin page: password {}", if had { "deleted — the next access sets a new one" } else { "was not set" });
+        }
+        adminauth::Auth::new(&conn)?
+    };
+    let _ = ALLOWED_HOSTS.set(allow_hosts.iter().map(|h| h.to_ascii_lowercase()).collect());
+    let server = tiny_http::Server::http(format!("{bind}:{port}")).map_err(|e| anyhow::anyhow!("cannot bind {bind}:{port}: {e}"))?;
+    let shown = if bind == "0.0.0.0" || bind == "::" { "<IP of this machine>" } else { bind };
+    eprintln!("admin page: http://{shown}:{port}/  (password protected; Ctrl-C to stop)");
+    if !allow_hosts.is_empty() {
+        eprintln!("admin page: also reachable by name: {}", allow_hosts.join(", "));
     }
-    eprintln!("admin page: http://127.0.0.1:{port}/  (Ctrl-C to stop)");
     let open = || db::open(&db_path);
     for mut rq in server.incoming_requests() {
         let mut body = String::new();
@@ -487,14 +521,40 @@ pub fn serve(data_dir: &Path, bind: &str, port: u16) -> Result<()> {
             let _ = rq.as_reader().take(1 << 20).read_to_string(&mut body);
         }
         let hdr = |name: &'static str| rq.headers().iter().find(|h| h.field.equiv(name)).map(|h| h.value.as_str().to_string());
-        let (host, ct) = (hdr("Host"), hdr("Content-Type"));
+        let (host, ct, cookie) = (hdr("Host"), hdr("Content-Type"), hdr("Cookie"));
         let method = rq.method().as_str().to_string();
         let url = rq.url().to_string();
-        let resp = handle(&Req { method: &method, url: &url, host: host.as_deref(), content_type: ct.as_deref(), body: &body }, port, &open);
+        let path = url.split(['?', '#']).next().unwrap_or("/").to_string();
+        let req = Req { method: &method, url: &url, host: host.as_deref(), content_type: ct.as_deref(), body: &body };
+        let token = adminauth::cookie_token(cookie.as_deref());
+        let now = std::time::Instant::now();
+        let mut set_cookie = None;
+        let mut location = None;
+        let resp = if let Some(r) = guard(&req, port) {
+            r
+        } else if let Some(a) = path.starts_with("/api/").then(|| open().ok().and_then(|c| auth.route(&c, &method, &path, &body, token, now))).flatten() {
+            set_cookie = a.set_cookie;
+            json_resp(a.code, a.body)
+        } else if path.starts_with("/api/") && !auth.logged_in(token, now) {
+            err_resp(401, "login required")
+        } else if method == "GET" && (path == "/" || path == "/index.html") && !auth.logged_in(token, now) {
+            location = Some("/login");
+            Resp(303, "text/plain; charset=utf-8", "login required".into())
+        } else {
+            handle(&req, port, &open)
+        };
         let mut r = tiny_http::Response::from_string(resp.2).with_status_code(resp.0);
         r.add_header(tiny_http::Header::from_bytes("Content-Type", resp.1).unwrap());
         r.add_header(tiny_http::Header::from_bytes("Cache-Control", "no-store").unwrap());
         r.add_header(tiny_http::Header::from_bytes("X-Content-Type-Options", "nosniff").unwrap());
+        r.add_header(tiny_http::Header::from_bytes("X-Frame-Options", "DENY").unwrap());
+        r.add_header(tiny_http::Header::from_bytes("Referrer-Policy", "no-referrer").unwrap());
+        if let Some(c) = set_cookie {
+            r.add_header(tiny_http::Header::from_bytes("Set-Cookie", c.as_bytes()).unwrap());
+        }
+        if let Some(l) = location {
+            r.add_header(tiny_http::Header::from_bytes("Location", l).unwrap());
+        }
         let _ = rq.respond(r);
     }
     Ok(())
@@ -596,6 +656,15 @@ mod tests {
         assert_eq!(handle(&r, 8787, &open).0, 200);
         r.host = Some("127.0.0.1:9999");
         assert_eq!(handle(&r, 8787, &open).0, 403);
+        // local network: any IP address with the right port; names only if allowed
+        r.host = Some("192.168.1.50:8787");
+        assert_ne!(handle(&r, 8787, &open).0, 403);
+        r.host = Some("[fe80::1]:8787");
+        assert_ne!(handle(&r, 8787, &open).0, 403);
+        r.host = Some("192.168.1.50.evil.example:8787");
+        assert_eq!(handle(&r, 8787, &open).0, 403);
+        r.host = Some("192.168.1.50");
+        assert_eq!(handle(&r, 8787, &open).0, 403);
         // POST needs JSON content type
         assert_eq!(handle(&req("POST", "/api/config", None, r#"{"budget":1}"#), 8787, &open).0, 415);
         assert_eq!(handle(&req("POST", "/api/config", Some("text/plain"), r#"{"budget":1}"#), 8787, &open).0, 415);
@@ -655,10 +724,5 @@ mod tests {
         assert_eq!(v["total"], 0); // no speech row: not a card of the current pipeline
         assert_eq!(handle(&req("GET", "/api/review?sort=nope", None, ""), 8787, &open).0, 400);
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn refuses_non_loopback_bind() {
-        assert!(serve(Path::new("x"), "0.0.0.0", 1).is_err());
     }
 }

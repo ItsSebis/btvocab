@@ -3,6 +3,7 @@
 //! See PLAN.md for the research notes and roadmap, PROGRESS.md for status.
 
 mod admin;
+mod adminauth;
 mod analyze;
 mod claimaudit;
 mod claims;
@@ -190,9 +191,16 @@ enum Command {
     Admin {
         #[arg(long, default_value_t = 8787)]
         port: u16,
-        /// Bind address (only 127.0.0.1 is accepted).
-        #[arg(long, default_value = "127.0.0.1", hide = true)]
+        /// Bind address: 0.0.0.0 = local network (password protected), 127.0.0.1 = this machine only.
+        #[arg(long, default_value = "0.0.0.0")]
         bind: String,
+        /// Host name to accept besides IP addresses and localhost (e.g. the VM's name in the local
+        /// network). Repeatable.
+        #[arg(long = "allow-host")]
+        allow_host: Vec<String>,
+        /// Delete the admin password; the next access sets a new one (with a new setup code).
+        #[arg(long)]
+        reset_password: bool,
     },
     /// Nightly fact-check queue: status, configuration, requeue (docs/nightly-implementation-plan.md).
     Night {
@@ -821,7 +829,7 @@ fn main() -> Result<()> {
             eprintln!("\nwritten to {}", out.display());
             Ok(())
         }
-        Command::Admin { port, bind } => admin::serve(&cli.data_dir, &bind, port),
+        Command::Admin { port, bind, allow_host, reset_password } => admin::serve(&cli.data_dir, &bind, port, allow_host, reset_password),
         Command::Night { cmd } => {
             let conn = db::open(&db::db_path(&cli.data_dir))?;
             nightly::ensure_tables(&conn)?;

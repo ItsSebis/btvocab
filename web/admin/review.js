@@ -26,6 +26,7 @@ const FILTERS = [
 async function api(path, body) {
   const opt = body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
   const r = await fetch(path, opt);
+  if (r.status === 401) { location.replace('/login' + location.hash); throw new Error('Anmeldung nötig'); }
   let j = null;
   try { j = await r.json(); } catch (e) { /* not JSON */ }
   if (!r.ok) throw new Error((j && j.error) || `HTTP ${r.status}`);
