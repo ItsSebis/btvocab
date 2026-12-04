@@ -1280,7 +1280,8 @@ pub fn alpha_json(conn: &Connection, cli_model: &str, ref_model: &str, ref_varia
     }
     let mut out = Vec::new();
     for (party, mut items) in parties {
-        items.sort_by(|a, b| b["date"].as_str().cmp(&a["date"].as_str()).then(b["audited"].as_i64().cmp(&a["audited"].as_i64())));
+        // Human-reviewed claims first, then newest, then audited confidence.
+        items.sort_by(|a, b| (b["human"] == true).cmp(&(a["human"] == true)).then(b["date"].as_str().cmp(&a["date"].as_str())).then(b["audited"].as_i64().cmp(&a["audited"].as_i64())));
         let n = items.len();
         let shown = items.iter().filter(|i| i["shown"] == true).count();
         let unconfirmed = items.iter().filter(|i| i["shown"] == true && i["human"] == false).count();

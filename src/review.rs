@@ -198,14 +198,17 @@ fn order_by(q: &HashMap<String, String>) -> Result<String> {
         _ if default_desc => "DESC",
         _ => "ASC",
     };
-    Ok(match sort {
+    // Human-reviewed claims (not skipped) always come first, whatever the sort.
+    let human_first = "CASE WHEN r.action IN ('confirm', 'correct', 'not_checkable') THEN 0 ELSE 1 END, ";
+    let rest = match sort {
         "audited" => format!("COALESCE(a.audited_conf, -1) {}, s.date DESC, k.claim_key", dir(false)),
         "model" => format!("COALESCE(k.confidence, -1) {}, s.date DESC, k.claim_key", dir(false)),
         "date" => format!("s.date {}, k.claim_key", dir(true)),
         // 'widerlegt' first, then the most confident (a confident wrong 'widerlegt' is the costliest error).
         "risk" => format!("CASE WHEN k.verdict = 'widerlegt' THEN 0 ELSE 1 END, COALESCE(a.audited_conf, -1) {}, s.date DESC, k.claim_key", dir(true)),
         _ => bail!("sort: audited, model, date or risk"),
-    })
+    };
+    Ok(format!("{human_first}{rest}"))
 }
 
 /// Cards of the review queue: `{total, offset, limit, cards: [...]}`.
